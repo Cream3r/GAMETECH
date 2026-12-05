@@ -562,6 +562,14 @@ PrefabInstance:
     serializedVersion: 3
     m_TransformParent: {fileID: 0}
     m_Modifications:
+    - target: {fileID: 4409068072996548589, guid: 3fbb34b58e87bf14e8f668fbe88ec22b, type: 3}
+      propertyPath: m_Enabled
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: 4787843894476795276, guid: 3fbb34b58e87bf14e8f668fbe88ec22b, type: 3}
+      propertyPath: m_Enabled
+      value: 0
+      objectReference: {fileID: 0}
     - target: {fileID: 5365796626739450146, guid: 3fbb34b58e87bf14e8f668fbe88ec22b, type: 3}
       propertyPath: m_LocalPosition.x
       value: -17.388983
@@ -605,6 +613,10 @@ PrefabInstance:
     - target: {fileID: 6364893546928928870, guid: 3fbb34b58e87bf14e8f668fbe88ec22b, type: 3}
       propertyPath: m_Name
       value: Monster (1)
+      objectReference: {fileID: 0}
+    - target: {fileID: 8173890335528083645, guid: 3fbb34b58e87bf14e8f668fbe88ec22b, type: 3}
+      propertyPath: catchDistance
+      value: -1
       objectReference: {fileID: 0}
     - target: {fileID: 9205684398427814614, guid: 3fbb34b58e87bf14e8f668fbe88ec22b, type: 3}
       propertyPath: m_WarningMessage
@@ -2046,6 +2058,14 @@ PrefabInstance:
     serializedVersion: 3
     m_TransformParent: {fileID: 0}
     m_Modifications:
+    - target: {fileID: 4409068072996548589, guid: 3fbb34b58e87bf14e8f668fbe88ec22b, type: 3}
+      propertyPath: m_Enabled
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: 4787843894476795276, guid: 3fbb34b58e87bf14e8f668fbe88ec22b, type: 3}
+      propertyPath: m_Enabled
+      value: 0
+      objectReference: {fileID: 0}
     - target: {fileID: 5365796626739450146, guid: 3fbb34b58e87bf14e8f668fbe88ec22b, type: 3}
       propertyPath: m_LocalPosition.x
       value: -5.92
@@ -2112,12 +2132,7 @@ PrefabInstance:
       objectReference: {fileID: 1486488410}
     - target: {fileID: 9205684398427814614, guid: 3fbb34b58e87bf14e8f668fbe88ec22b, type: 3}
       propertyPath: m_WarningMessage
-      value: "\nBinding warning: Some generic clip(s) animate transforms that are
-        already bound by a Humanoid avatar. These transforms can only be changed
-        by Humanoid clips.\n\tTransform 'clavicle_r'\n\tTransform 'index_metacarpal_l'\n\tTransform
-        'pinky_01_l'\n\tTransform 'lowerarm_r'\n\tTransform 'ring_02_l'\n\tTransform
-        'index_metacarpal_r'\n\tTransform 'root'\n\tTransform 'spine_04'\n\tTransform
-        'ring_metacarpal_r'\n\tTransform 'middle_01_r'\n\tand more ..."
+      value: 
       objectReference: {fileID: 0}
     m_RemovedComponents: []
     m_RemovedGameObjects: []

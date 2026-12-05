@@ -29,6 +29,21 @@ public class MonsterAI : MonoBehaviour
     public bool randomOrder = false;
     public float waitAtWaypoint = 2f;
 
+    [Header("Hunting (meet the player more often)")]
+    [Tooltip("0 = waypoints picked fully at random. 1 = strongly prefers waypoints close to the player.")]
+    [Range(0f, 1f)] public float playerBias = 0.7f;
+    [Tooltip("Distance (m) over which the preference fades. Smaller = only waypoints really close to the player get picked.")]
+    public float biasFalloff = 30f;
+    [Tooltip("If the monster hasn't seen the player for this many seconds, it walks straight to the waypoint closest to the player. 0 = off.")]
+    public float huntAfterSeconds = 40f;
+
+    [Header("Catch / Jumpscare")]
+    [Tooltip("While chasing, getting this close to the player triggers the jumpscare (MonsterJumpscare component).")]
+    public float catchDistance = 1.6f;
+
+    /// <summary>Fired when the monster starts chasing the player (used for the scream sound).</summary>
+    public event System.Action ChaseStarted;
+
     [Header("Speed")]
     public float walkSpeed = 1.5f;
     public float runSpeed = 4.5f;
@@ -95,6 +110,7 @@ public class MonsterAI : MonoBehaviour
     float chaseRepathTimer;
     float lastSeenTime = -999f;
     float lastNoiseTime = -999f;
+    float lastEncounterTime;
     AnimatorOverrideController overrideController;
     RunAnimation appliedRunAnimation;
     bool wasPreviewing;
@@ -106,7 +122,13 @@ public class MonsterAI : MonoBehaviour
         agent.acceleration = acceleration;
         if (animator == null) animator = GetComponentInChildren<Animator>();
         if (animator != null) animator.applyRootMotion = false;
+        if (player == null)
+        {
+            PlayerMovement pm = FindFirstObjectByType<PlayerMovement>();
+            if (pm != null) player = pm.transform;
+        }
         if (player != null) playerController = player.GetComponent<CharacterController>();
+        lastEncounterTime = Time.time;
         SetupRunOverride();
     }
 
@@ -186,6 +208,7 @@ public class MonsterAI : MonoBehaviour
         }
 
         // 3. Spotted the player -> chase.
+        if (seesPlayer) lastEncounterTime = Time.time;
         if (seesPlayer && state != State.Chase) StartChase();
 
         switch (state)
@@ -197,6 +220,18 @@ public class MonsterAI : MonoBehaviour
 
         UpdateRotation(seesPlayer);
         UpdateAnimator();
+
+        // 4. Caught the player -> jumpscare.
+        if (state == State.Chase && seesPlayer && player != null)
+        {
+            Vector3 d = player.position - transform.position;
+            d.y = 0f;
+            if (d.magnitude <= catchDistance)
+            {
+                MonsterJumpscare js = GetComponent<MonsterJumpscare>();
+                if (js != null) js.Trigger();
+            }
+        }
     }
 
     void UpdateRotation(bool seesPlayer)
@@ -233,8 +268,60 @@ public class MonsterAI : MonoBehaviour
         agent.speed = walkSpeed;
         waitTimer = 0f;
         if (waypoints == null || waypoints.Length == 0) { agent.ResetPath(); return; }
-        if (!resume && randomOrder) waypointIndex = Random.Range(0, waypoints.Length);
+        if (!resume && randomOrder) waypointIndex = PickWeightedWaypoint();
         GoToWaypoint();
+    }
+
+    /// <summary>
+    /// Random waypoint, but waypoints near the player are more likely (playerBias).
+    /// Weight = exp(-distanceToPlayer / biasFalloff * playerBias * 3).
+    /// </summary>
+    int PickWeightedWaypoint()
+    {
+        int count = waypoints.Length;
+        if (count == 1) return 0;
+        if (player == null || playerBias <= 0f) return RandomOtherThan(waypointIndex);
+
+        float total = 0f;
+        float[] weights = new float[count];
+        for (int i = 0; i < count; i++)
+        {
+            if (i == waypointIndex || waypoints[i] == null) continue;
+            // Skip the spot the monster is already standing on.
+            if ((waypoints[i].position - transform.position).sqrMagnitude < 4f) continue;
+            float d = Vector3.Distance(waypoints[i].position, player.position);
+            weights[i] = Mathf.Exp(-d / Mathf.Max(1f, biasFalloff) * playerBias * 3f) + 0.0001f;
+            total += weights[i];
+        }
+        if (total <= 0f) return RandomOtherThan(waypointIndex);
+
+        float r = Random.value * total;
+        for (int i = 0; i < count; i++)
+        {
+            r -= weights[i];
+            if (weights[i] > 0f && r <= 0f) return i;
+        }
+        return RandomOtherThan(waypointIndex);
+    }
+
+    int RandomOtherThan(int current)
+    {
+        int next;
+        do { next = Random.Range(0, waypoints.Length); } while (next == current && waypoints.Length > 1);
+        return next;
+    }
+
+    int ClosestWaypointToPlayer()
+    {
+        int best = 0;
+        float bestDist = float.MaxValue;
+        for (int i = 0; i < waypoints.Length; i++)
+        {
+            if (waypoints[i] == null) continue;
+            float d = (waypoints[i].position - player.position).sqrMagnitude;
+            if (d < bestDist) { bestDist = d; best = i; }
+        }
+        return best;
     }
 
     void GoToWaypoint()
@@ -246,6 +333,17 @@ public class MonsterAI : MonoBehaviour
     void UpdatePatrol()
     {
         if (waypoints == null || waypoints.Length == 0) return;
+
+        // Haven't met the player for a while -> head straight for them.
+        if (huntAfterSeconds > 0f && player != null && Time.time - lastEncounterTime > huntAfterSeconds)
+        {
+            lastEncounterTime = Time.time;
+            waitTimer = 0f;
+            waypointIndex = ClosestWaypointToPlayer();
+            GoToWaypoint();
+            return;
+        }
+
         if (!ReachedDestination()) return;
 
         waitTimer += Time.deltaTime;
@@ -254,9 +352,7 @@ public class MonsterAI : MonoBehaviour
         waitTimer = 0f;
         if (randomOrder && waypoints.Length > 1)
         {
-            int next;
-            do { next = Random.Range(0, waypoints.Length); } while (next == waypointIndex);
-            waypointIndex = next;
+            waypointIndex = PickWeightedWaypoint();
         }
         else
         {
@@ -296,6 +392,19 @@ public class MonsterAI : MonoBehaviour
         state = State.Chase;
         agent.speed = runSpeed;
         chaseRepathTimer = 0f;
+        ChaseStarted?.Invoke();
+    }
+
+    /// <summary>Stops all movement and turns the AI off (used by the jumpscare).</summary>
+    public void StopAI()
+    {
+        if (agent != null && agent.isOnNavMesh)
+        {
+            agent.isStopped = true;
+            agent.velocity = Vector3.zero;
+        }
+        if (animator != null) animator.speed = 1f;
+        enabled = false;
     }
 
     void UpdateChase(bool seesPlayer)

@@ -2567,6 +2567,9 @@ GameObject:
   - component: {fileID: 3189996464192873924}
   - component: {fileID: 8173890335528083645}
   - component: {fileID: 9205684398427814614}
+  - component: {fileID: 5668686613212226939}
+  - component: {fileID: 4787843894476795276}
+  - component: {fileID: 4409068072996548589}
   m_Layer: 0
   m_Name: Monster
   m_TagString: Untagged
@@ -2635,8 +2638,61 @@ MonoBehaviour:
   - {fileID: 0}
   - {fileID: 0}
   - {fileID: 0}
+  - {fileID: 0}
+  - {fileID: 0}
+  - {fileID: 0}
+  - {fileID: 0}
+  - {fileID: 0}
+  - {fileID: 0}
+  - {fileID: 0}
+  - {fileID: 0}
+  - {fileID: 0}
+  - {fileID: 0}
+  - {fileID: 0}
+  - {fileID: 0}
+  - {fileID: 0}
+  - {fileID: 0}
+  - {fileID: 0}
+  - {fileID: 0}
+  - {fileID: 0}
+  - {fileID: 0}
+  - {fileID: 0}
+  - {fileID: 0}
+  - {fileID: 0}
+  - {fileID: 0}
+  - {fileID: 0}
+  - {fileID: 0}
+  - {fileID: 0}
+  - {fileID: 0}
+  - {fileID: 0}
+  - {fileID: 0}
+  - {fileID: 0}
+  - {fileID: 0}
+  - {fileID: 0}
+  - {fileID: 0}
+  - {fileID: 0}
+  - {fileID: 0}
+  - {fileID: 0}
+  - {fileID: 0}
+  - {fileID: 0}
+  - {fileID: 0}
+  - {fileID: 0}
+  - {fileID: 0}
+  - {fileID: 0}
+  - {fileID: 0}
+  - {fileID: 0}
+  - {fileID: 0}
+  - {fileID: 0}
+  - {fileID: 0}
+  - {fileID: 0}
+  - {fileID: 0}
+  - {fileID: 0}
   randomOrder: 1
   waitAtWaypoint: 2
+  playerBias: 0.7
+  biasFalloff: 30
+  huntAfterSeconds: 40
+  catchDistance: 1.6
   walkSpeed: 5.5
   runSpeed: 10.5
   viewDistance: 20
@@ -2683,6 +2739,76 @@ Animator:
   m_AllowConstantClipSamplingOptimization: 1
   m_KeepAnimatorStateOnDisable: 0
   m_WriteDefaultValuesOnDisable: 0
+--- !u!114 &5668686613212226939
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 6364893546928928870}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 1e3fdca004f2d45fe8abbed571a8abd5, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: 
+  m_SerializedVersion: 0
+  m_OverrideArea: 0
+  m_Area: 0
+  m_OverrideGenerateLinks: 0
+  m_GenerateLinks: 0
+  m_IgnoreFromBuild: 1
+  m_ApplyToChildren: 1
+  m_AffectedAgents: ffffffff
+--- !u!114 &4787843894476795276
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 6364893546928928870}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 1171bb1f3ca68d748893c3e4b4e7214e, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: 
+  nearLoop: {fileID: 8300000, guid: b4ecd12df0f993442be88cdb2e7c93aa, type: 3}
+  nearVolume: 0.52
+  nearMinDistance: 3
+  nearMaxDistance: 25
+  chaseScream: {fileID: 8300000, guid: 65d0d07c42936644190e472517bafb1e, type: 3}
+  screamVolume: 0.591
+  screamMaxDistance: 45
+  screamCooldown: 15
+--- !u!114 &4409068072996548589
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 6364893546928928870}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 01f28e564e364114b9ff77361ed97af3, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: 
+  screamAnimation: {fileID: -203655887218126122, guid: f30678625152a21488fed807c4740fee, type: 3}
+  screamSound: {fileID: 8300000, guid: 65d0d07c42936644190e472517bafb1e, type: 3}
+  screamVolume: 1
+  duration: 1.1
+  faceDistance: 1.2
+  cameraHeightOffset: -0.5
+  lookHeightOffset: -0.5
+  snapSpeed: 18
+  cameraFieldOfView: 60
+  followHeadMovement: 0
+  shakePosition: 0.03
+  shakeRotation: 2
+  shakeFrequency: 25
+  addFaceLight: 1
+  faceLightColor: {r: 1, g: 0.85, b: 0.75, a: 1}
+  faceLightIntensity: 3
+  faceLightRange: 4
+  debugKeyJ: 1
 --- !u!1 &6378553451346088945
 GameObject:
   m_ObjectHideFlags: 0

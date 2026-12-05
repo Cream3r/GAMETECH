@@ -2606,7 +2606,7 @@ NavMeshAgent:
   m_Speed: 3.5
   m_Acceleration: 8
   avoidancePriority: 50
-  m_AngularSpeed: 240
+  m_AngularSpeed: 120
   m_StoppingDistance: 0
   m_AutoTraverseOffMeshLink: 1
   m_AutoBraking: 1
@@ -2637,8 +2637,8 @@ MonoBehaviour:
   - {fileID: 0}
   randomOrder: 1
   waitAtWaypoint: 2
-  walkSpeed: 2.5
-  runSpeed: 6.5
+  walkSpeed: 5.5
+  runSpeed: 10.5
   viewDistance: 20
   viewAngle: 120
   visionBlockingLayers:
@@ -2646,7 +2646,13 @@ MonoBehaviour:
     m_Bits: 4294967295
   hearingMultiplier: 1
   lookAroundTime: 3
-  lookAroundTurnSpeed: 180
+  lookAroundTurnSpeed: 240
+  loseSightGraceTime: 2
+  noiseReactCooldown: 1
+  minDestinationChange: 0.75
+  walkTurnSpeed: 300
+  chaseTurnSpeed: 720
+  acceleration: 25
   pauseAnimationWhenFrozen: 1
   speedParameter: Speed
   runAnimation: 1

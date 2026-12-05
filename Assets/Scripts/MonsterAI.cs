@@ -48,6 +48,20 @@ public class MonsterAI : MonoBehaviour
     public float lookAroundTime = 3f;
     public float lookAroundTurnSpeed = 90f;
 
+    [Header("Responsiveness (stops state flickering)")]
+    [Tooltip("After losing sight, keep chasing the player's real position this many seconds before giving up and going to the last seen spot.")]
+    public float loseSightGraceTime = 2f;
+    [Tooltip("While investigating, ignore new noises for this many seconds (footsteps make a noise every 0.3s).")]
+    public float noiseReactCooldown = 1f;
+    [Tooltip("Only repath if the new destination is at least this far from the current one.")]
+    public float minDestinationChange = 0.75f;
+    [Tooltip("Turn speed (degrees/sec) when walking.")]
+    public float walkTurnSpeed = 300f;
+    [Tooltip("Turn speed (degrees/sec) when chasing.")]
+    public float chaseTurnSpeed = 720f;
+    [Tooltip("How fast it speeds up / slows down / changes direction.")]
+    public float acceleration = 25f;
+
     [Header("Frozen")]
     [Tooltip("On = the animation pauses mid-pose while lit. Off = it plays idle.")]
     public bool pauseAnimationWhenFrozen = true;
@@ -79,6 +93,8 @@ public class MonsterAI : MonoBehaviour
     bool arrivedAtTarget;
     Vector3 targetPosition;
     float chaseRepathTimer;
+    float lastSeenTime = -999f;
+    float lastNoiseTime = -999f;
     AnimatorOverrideController overrideController;
     RunAnimation appliedRunAnimation;
     bool wasPreviewing;
@@ -86,6 +102,8 @@ public class MonsterAI : MonoBehaviour
     void Awake()
     {
         agent = GetComponent<NavMeshAgent>();
+        agent.updateRotation = false; // we turn the monster ourselves (faster, per state)
+        agent.acceleration = acceleration;
         if (animator == null) animator = GetComponentInChildren<Animator>();
         if (animator != null) animator.applyRootMotion = false;
         if (player != null) playerController = player.GetComponent<CharacterController>();
@@ -147,6 +165,7 @@ public class MonsterAI : MonoBehaviour
     void Update()
     {
         if (runAnimation != appliedRunAnimation) ApplyRunAnimation();
+        agent.acceleration = acceleration; // so you can tweak it in Play mode
         if (UpdatePreview()) return;
 
         // 1. Flashlight on me? -> can't move.
@@ -176,7 +195,34 @@ public class MonsterAI : MonoBehaviour
             case State.Chase: UpdateChase(seesPlayer); break;
         }
 
+        UpdateRotation(seesPlayer);
         UpdateAnimator();
+    }
+
+    void UpdateRotation(bool seesPlayer)
+    {
+        if (state == State.Frozen) return;
+        if (state == State.Investigate && arrivedAtTarget) return; // look-around turns by itself
+
+        Vector3 dir = agent.desiredVelocity;
+        // Close to a visible player: face them directly.
+        if (state == State.Chase && seesPlayer && player != null &&
+            Vector3.Distance(transform.position, player.position) < 3f)
+            dir = player.position - transform.position;
+
+        dir.y = 0f;
+        if (dir.sqrMagnitude < 0.01f) return;
+
+        float turnSpeed = state == State.Chase ? chaseTurnSpeed : walkTurnSpeed;
+        Quaternion target = Quaternion.LookRotation(dir);
+        transform.rotation = Quaternion.RotateTowards(transform.rotation, target, turnSpeed * Time.deltaTime);
+    }
+
+    void SetDestinationIfChanged(Vector3 position)
+    {
+        if (!agent.hasPath && !agent.pathPending ||
+            (agent.destination - position).sqrMagnitude > minDestinationChange * minDestinationChange)
+            agent.SetDestination(position);
     }
 
     // ---------------- States ----------------
@@ -245,6 +291,8 @@ public class MonsterAI : MonoBehaviour
 
     void StartChase()
     {
+        lastSeenTime = Time.time;
+        if (state == State.Chase) return;
         state = State.Chase;
         agent.speed = runSpeed;
         chaseRepathTimer = 0f;
@@ -252,19 +300,23 @@ public class MonsterAI : MonoBehaviour
 
     void UpdateChase(bool seesPlayer)
     {
-        if (seesPlayer)
+        if (seesPlayer) lastSeenTime = Time.time;
+
+        // Short memory: keeps chasing for a moment after losing sight (corners, view edge),
+        // so it doesn't flip Chase -> Investigate -> Chase every frame.
+        if (Time.time - lastSeenTime <= loseSightGraceTime)
         {
             targetPosition = player.position;
             chaseRepathTimer -= Time.deltaTime;
             if (chaseRepathTimer <= 0f)
             {
-                chaseRepathTimer = 0.15f;
-                agent.SetDestination(targetPosition);
+                chaseRepathTimer = 0.2f;
+                SetDestinationIfChanged(targetPosition);
             }
         }
         else
         {
-            // Lost sight: run to last seen position, then look around there.
+            // Really lost them: run to last known position, then look around there.
             StartInvestigate(targetPosition, runSpeed);
         }
     }
@@ -296,10 +348,28 @@ public class MonsterAI : MonoBehaviour
 
         if (state == State.Chase)
         {
-            targetPosition = position; // keeps chasing towards the sound
+            // Hearing the player while chasing counts as still tracking them.
+            lastSeenTime = Time.time;
             return;
         }
-        // Investigate (also updates the target if it hears a newer noise).
+
+        if (state == State.Investigate)
+        {
+            // Footsteps come every 0.3s: don't restart on every one.
+            if (Time.time - lastNoiseTime < noiseReactCooldown) return;
+            lastNoiseTime = Time.time;
+            targetPosition = position;
+            if (arrivedAtTarget && Vector3.Distance(transform.position, position) > minDestinationChange)
+            {
+                arrivedAtTarget = false; // stop looking around, go to the new sound
+                lookTimer = 0f;
+            }
+            SetDestinationIfChanged(position);
+            return;
+        }
+
+        // Patrol -> investigate.
+        lastNoiseTime = Time.time;
         StartInvestigate(position, walkSpeed);
     }
 

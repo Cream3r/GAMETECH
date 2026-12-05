@@ -52,6 +52,24 @@ public class CameraHeadBob : MonoBehaviour
     [Tooltip("Degrees the camera nods down per meter of landing dip.")]
     public float landingNodPerMeter = 25f;
 
+    [Header("Timeline (keyframe these on an Animation Track bound to the Player)")]
+    [Tooltip("On = ignore keyboard input and use the Timeline values below.")]
+    public bool timelineOverride = false;
+    [Tooltip("0 = standing still, 1 = full walking/running bob.")]
+    [Range(0f, 1f)] public float timelineMove = 0f;
+    [Tooltip("0 = walk bob, 1 = run bob.")]
+    [Range(0f, 1f)] public float timelineRun = 0f;
+    [Tooltip("Extra random shake for scary moments. 0 = none, 1 = strong. Works in gameplay too.")]
+    [Range(0f, 1f)] public float timelineShake = 0f;
+
+    [Header("Shake")]
+    [Tooltip("Max position shake (meters) when Timeline Shake = 1.")]
+    public float shakePosition = 0.05f;
+    [Tooltip("Max rotation shake (degrees) when Timeline Shake = 1.")]
+    public float shakeRotation = 2.5f;
+    [Tooltip("How fast the shake jitters.")]
+    public float shakeFrequency = 20f;
+
     /// <summary>Fired every time a foot hits the ground. bool = was running. Use it for footstep sounds later.</summary>
     public event Action<bool> Footstep;
 
@@ -82,9 +100,26 @@ public class CameraHeadBob : MonoBehaviour
         float horizontalSpeed = new Vector3(vel.x, 0f, vel.z).magnitude;
 
         // ---- Blend in/out ----
-        bool moving = grounded && player.IsMoving && horizontalSpeed > 0.1f;
-        moveBlend = Mathf.MoveTowards(moveBlend, moving ? 1f : 0f, blendSpeed * dt);
-        runBlend = Mathf.MoveTowards(runBlend, player.IsRunning ? 1f : 0f, blendSpeed * dt);
+        bool moving;
+        bool running;
+        float moveTarget;
+        float runTarget;
+        if (timelineOverride)
+        {
+            moveTarget = timelineMove;
+            runTarget = timelineRun;
+            moving = timelineMove > 0.01f;
+            running = timelineRun > 0.5f;
+        }
+        else
+        {
+            moving = grounded && player.IsMoving && horizontalSpeed > 0.1f;
+            running = player.IsRunning;
+            moveTarget = moving ? 1f : 0f;
+            runTarget = running ? 1f : 0f;
+        }
+        moveBlend = Mathf.MoveTowards(moveBlend, moveTarget, blendSpeed * dt);
+        runBlend = Mathf.MoveTowards(runBlend, runTarget, blendSpeed * dt);
 
         float stepsPerSecond = Mathf.Lerp(walkStepsPerSecond, runStepsPerSecond, runBlend);
         float bobHeight = Mathf.Lerp(walkBobHeight, runBobHeight, runBlend);
@@ -98,7 +133,7 @@ public class CameraHeadBob : MonoBehaviour
             int stepBefore = Mathf.FloorToInt(phase / Mathf.PI);
             phase += dt * stepsPerSecond * Mathf.PI;
             int stepAfter = Mathf.FloorToInt(phase / Mathf.PI);
-            if (stepAfter != stepBefore) Footstep?.Invoke(player.IsRunning);
+            if (stepAfter != stepBefore) Footstep?.Invoke(running);
             if (phase > Mathf.PI * 1000f) phase -= Mathf.PI * 1000f;
         }
 
@@ -126,10 +161,30 @@ public class CameraHeadBob : MonoBehaviour
         float weight = headBobEnabled ? moveBlend : 0f;
         float landWeight = headBobEnabled ? 1f : 0f;
 
-        Vector3 offset = new Vector3(side * weight, vertical * weight + landOffset * landWeight, 0f);
+        // ---- Random shake (Perlin noise, smooth but jittery) ----
+        Vector3 shakePos = Vector3.zero;
+        Vector3 shakeRot = Vector3.zero;
+        if (timelineShake > 0.001f)
+        {
+            float t = Time.time * shakeFrequency;
+            float s = timelineShake * timelineShake; // feels more natural than linear
+            shakePos = new Vector3(Noise(t, 0f), Noise(t, 10f), 0f) * shakePosition * s;
+            shakeRot = new Vector3(Noise(t, 20f), Noise(t, 30f), Noise(t, 40f)) * shakeRotation * s;
+        }
+
+        Vector3 offset = new Vector3(side * weight, vertical * weight + landOffset * landWeight, 0f) + shakePos;
         transform.localPosition = restPosition + offset;
 
         float pitchOffset = nodAngle * weight - landOffset * landingNodPerMeter * landWeight;
-        transform.localRotation = Quaternion.Euler(player.Pitch + pitchOffset, 0f, rollAngle * weight);
+        transform.localRotation = Quaternion.Euler(
+            player.Pitch + pitchOffset + shakeRot.x,
+            shakeRot.y,
+            rollAngle * weight + shakeRot.z);
+    }
+
+    /// <summary>Perlin noise in the range -1..1.</summary>
+    static float Noise(float t, float seed)
+    {
+        return Mathf.PerlinNoise(t, seed) * 2f - 1f;
     }
 }

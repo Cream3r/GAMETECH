@@ -51,7 +51,7 @@ public class Flashlight : MonoBehaviour
     {
         Keyboard kb = Keyboard.current;
         if (kb != null && kb.fKey.wasPressedThisFrame)
-            SetOn(!IsOn);
+            Toggle();
 
         if (IsOn)
         {
@@ -59,6 +59,15 @@ public class Flashlight : MonoBehaviour
             if (Battery <= 0f) SetOn(false);
         }
     }
+
+    /// <summary>On -> off, off -> on. Use in a Signal Receiver / UnityEvent.</summary>
+    public void Toggle() => SetOn(!IsOn);
+
+    /// <summary>Turn on (does nothing if the battery is dead). Use in a Signal Receiver / UnityEvent.</summary>
+    public void TurnOn() => SetOn(true);
+
+    /// <summary>Turn off. Use in a Signal Receiver / UnityEvent.</summary>
+    public void TurnOff() => SetOn(false);
 
     public void SetOn(bool on)
     {

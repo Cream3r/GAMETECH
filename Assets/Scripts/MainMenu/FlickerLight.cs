@@ -9,7 +9,7 @@ public class FlickerLight : MonoBehaviour
 
     [Header("Kedip (jarang)")]
     public Vector2 jedaAntarKedip = new Vector2(8f, 20f);
-    public Vector2Int jumlahKedipBeruntun = new Vector2Int(2, 4); // tak tak tak
+    public Vector2Int jumlahKedipBeruntun = new Vector2Int(2, 4);
     public Vector2 jedaTiapKlik = new Vector2(0.05f, 0.18f);
     public Vector2 durasiMati = new Vector2(0.1f, 0.3f);
     [Range(0f, 1f)] public float blackoutIntensity = 0f;
@@ -20,7 +20,7 @@ public class FlickerLight : MonoBehaviour
     public float lamaMonsterTerlihat = 0.15f;
 
     [Header("Suara klik senter")]
-    public AudioClip[] suaraKlikSenter;   // isi 1 atau lebih, dipilih acak
+    public AudioClip[] suaraKlikSenter;
     [Range(0f, 1f)] public float volumeKlik = 1f;
     public Vector2 variasiPitch = new Vector2(0.95f, 1.05f);
 
@@ -57,6 +57,7 @@ public class FlickerLight : MonoBehaviour
 
     void Klik()
     {
+        if (!SettingsController.SfxAktif) return;
         if (suaraKlikSenter == null || suaraKlikSenter.Length == 0) return;
         AudioClip klip = suaraKlikSenter[Random.Range(0, suaraKlikSenter.Length)];
         if (klip == null) return;
@@ -75,7 +76,6 @@ public class FlickerLight : MonoBehaviour
 
             bool munculkan = monster != null && Random.value < peluangMuncul;
 
-            // kedip beruntun: tak tak tak
             int jumlah = Random.Range(jumlahKedipBeruntun.x, jumlahKedipBeruntun.y + 1);
             for (int i = 0; i < jumlah; i++)
             {
@@ -87,7 +87,6 @@ public class FlickerLight : MonoBehaviour
 
             if (munculkan)
             {
-                // mati, lalu nyala sekilas dengan monster
                 Mati();
                 yield return new WaitForSeconds(Random.Range(durasiMati.x, durasiMati.y));
 

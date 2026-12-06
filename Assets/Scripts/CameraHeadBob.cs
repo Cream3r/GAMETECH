@@ -187,4 +187,23 @@ public class CameraHeadBob : MonoBehaviour
     {
         return Mathf.PerlinNoise(t, seed) * 2f - 1f;
     }
+
+    /// <summary>
+    /// Balikin kamera ke posisi diam dan hapus semua sisa state bob.
+    /// Dipanggil PauseController sebelum CameraHeadBob di-disable.
+    /// </summary>
+    public void ResetToRest()
+    {
+        transform.localPosition = restPosition;
+        if (player != null)
+            transform.localRotation = Quaternion.Euler(player.Pitch, 0f, 0f);
+
+        landOffset = 0f;
+        landVelocity = 0f;
+        phase = 0f;
+        moveBlend = 0f;
+        runBlend = 0f;
+        wasGrounded = true;
+        airVerticalSpeed = 0f;
+    }
 }

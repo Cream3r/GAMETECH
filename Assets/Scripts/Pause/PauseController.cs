@@ -7,7 +7,7 @@ using UnityEngine.SceneManagement;
 public class PauseController : MonoBehaviour
 {
     [Header("Tombol keyboard")]
-    public KeyCode tombolPause = KeyCode.Escape;
+    public KeyCode tombolPause = KeyCode.P;
     public KeyCode tombolControls = KeyCode.C;
 
     [Header("Drag dari Hierarchy")]
@@ -73,8 +73,8 @@ public class PauseController : MonoBehaviour
 
     void Update()
     {
-        // Di Editor, Esc selalu melepas kunci mouse. Setelah resume, kunci lagi beberapa frame
-        // supaya Esc yang dipakai untuk menutup pause tidak membuat mouse tetap lepas.
+        // Setelah resume, kunci mouse lagi beberapa frame (di Editor / browser Esc atau klik bisa melepasnya)
+        // supaya mouse tidak tetap lepas setelah pause ditutup.
         if (!isPaused && Time.unscaledTime < kunciMouseSampai && Cursor.lockState != CursorLockMode.Locked)
         {
             Cursor.lockState = CursorLockMode.Locked;

@@ -10007,7 +10007,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 447bcb758f99d93458b8b1f5237b2aca, type: 3}
   m_Name: 
   m_EditorClassIdentifier: 
-  tombolPause: 27
+  tombolPause: 112
   tombolControls: 99
   panelPause: {fileID: 492382656}
   panelSettings: {fileID: 1341038727}
@@ -26047,7 +26047,7 @@ MonoBehaviour:
   m_OnCullStateChanged:
     m_PersistentCalls:
       m_Calls: []
-  m_text: ESC - Pause     C - Controls
+  m_text: P - Pause     C - Controls
   m_isRightToLeft: 0
   m_fontAsset: {fileID: 11400000, guid: 8f586378b4e144a9851e7b34d9b748ee, type: 2}
   m_sharedMaterial: {fileID: 2180264, guid: 8f586378b4e144a9851e7b34d9b748ee, type: 2}

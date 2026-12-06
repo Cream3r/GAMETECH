@@ -50,7 +50,7 @@ public class Flashlight : MonoBehaviour
     void Update()
     {
         Keyboard kb = Keyboard.current;
-        if (kb != null && kb.fKey.wasPressedThisFrame)
+        if (kb != null && kb.fKey.wasPressedThisFrame && !ReadablePaper.IsReading && !PauseController.IsPaused)
             Toggle();
 
         if (IsOn)

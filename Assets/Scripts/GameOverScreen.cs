@@ -17,6 +17,9 @@ public class GameOverScreen : MonoBehaviour
 
     static GameOverScreen instance;
 
+    /// <summary>True while the code-built end screen is showing.</summary>
+    public static bool IsShown => instance != null;
+
     Image black;
     CanvasGroup content;
 

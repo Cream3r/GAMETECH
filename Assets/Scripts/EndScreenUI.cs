@@ -33,6 +33,9 @@ public class EndScreenUI : MonoBehaviour
 
     CanvasGroup shown;
 
+    /// <summary>True once YOU DIED / YOU ESCAPED is showing.</summary>
+    public bool IsShown => shown != null;
+
     void Awake()
     {
         Instance = this;

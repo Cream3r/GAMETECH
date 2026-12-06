@@ -1,4 +1,5 @@
 using UnityEngine;
+using UnityEngine.InputSystem;
 using UnityEngine.SceneManagement;
 
 // Jalan paling akhir supaya bisa mengunci pose kamera setelah script lain selesai.
@@ -28,7 +29,11 @@ public class PauseController : MonoBehaviour
     public bool kunciPoseSaatPause = true;
     public bool logDebug = true;
 
+    /// <summary>True while the pause menu / controls panel has the game paused.</summary>
+    public static bool IsPaused { get; private set; }
+
     bool isPaused = false;
+    float kunciMouseSampai = -1f; // sampai kapan mouse dipaksa terkunci lagi setelah resume
     bool controlsDariHud = false;
 
     Transform camTf;
@@ -47,6 +52,10 @@ public class PauseController : MonoBehaviour
         if (panelControls != null) panelControls.SetActive(false);
         Time.timeScale = 1f;
         AudioListener.pause = false;
+        IsPaused = false;
+
+        // Cari CameraHeadBob sendiri kalau belum di-drag.
+        if (headBob == null) headBob = FindFirstObjectByType<CameraHeadBob>();
 
         Cursor.lockState = CursorLockMode.Locked;
         Cursor.visible = false;
@@ -57,25 +66,66 @@ public class PauseController : MonoBehaviour
 
         if (headBob != null && headBob.player != null) rootTf = headBob.player.transform;
         else if (camTf != null) rootTf = camTf.root;
+
+        if (logDebug)
+            Debug.Log($"[PauseController] Siap. Pause={tombolPause} (panel: {(panelPause != null ? panelPause.name : "KOSONG")}), Controls={tombolControls} (panel: {(panelControls != null ? panelControls.name : "KOSONG")})");
     }
 
     void Update()
     {
-        if (Input.GetKeyDown(tombolPause))
+        // Di Editor, Esc selalu melepas kunci mouse. Setelah resume, kunci lagi beberapa frame
+        // supaya Esc yang dipakai untuk menutup pause tidak membuat mouse tetap lepas.
+        if (!isPaused && Time.unscaledTime < kunciMouseSampai && Cursor.lockState != CursorLockMode.Locked)
         {
+            Cursor.lockState = CursorLockMode.Locked;
+            Cursor.visible = false;
+        }
+
+        bool pausePressed = Ditekan(tombolPause);
+        bool controlsPressed = Ditekan(tombolControls);
+        if (!pausePressed && !controlsPressed) return;
+
+        // Jangan buka pause/controls saat baca kertas, saat jumpscare, atau saat layar YOU DIED / YOU ESCAPED.
+        if (!isPaused)
+        {
+            string alasan = null;
+            if (ReadablePaper.IsReading) alasan = "sedang baca kertas";
+            else if (MonsterJumpscare.IsPlaying) alasan = "jumpscare sedang jalan";
+            else if (GameOverScreen.IsShown || (EndScreenUI.Instance != null && EndScreenUI.Instance.IsShown)) alasan = "layar YOU DIED / YOU ESCAPED";
+            if (alasan != null)
+            {
+                if (logDebug) Debug.Log("[PauseController] Tombol diabaikan: " + alasan);
+                return;
+            }
+        }
+
+        if (pausePressed)
+        {
+            if (logDebug) Debug.Log("[PauseController] " + tombolPause + " ditekan");
             if (panelSettings != null && panelSettings.activeSelf) { TutupSettings(); return; }
             if (panelControls != null && panelControls.activeSelf) { TutupControls(); return; }
 
             if (isPaused) Resume(); else Pause();
+            return;
         }
 
-        if (Input.GetKeyDown(tombolControls))
+        if (controlsPressed)
         {
+            if (logDebug) Debug.Log("[PauseController] " + tombolControls + " ditekan");
             if (panelSettings != null && panelSettings.activeSelf) return;
 
             if (panelControls != null && panelControls.activeSelf) TutupControls();
             else BukaControls();
         }
+    }
+
+    // Baca tombol lewat Input System baru (sama seperti PlayerMovement), jadi tidak tergantung setting "Active Input Handling".
+    static bool Ditekan(KeyCode kode)
+    {
+        Keyboard kb = Keyboard.current;
+        if (kb == null) return false;
+        if (!System.Enum.TryParse(kode.ToString(), out Key key) || key == Key.None) return false;
+        return kb[key].wasPressedThisFrame;
     }
 
     void LateUpdate()
@@ -146,6 +196,7 @@ public class PauseController : MonoBehaviour
             poseSaved = true;
         }
 
+        IsPaused = true;
         Time.timeScale = 0f;
         AudioListener.pause = true; // hentikan semua suara (langkah kaki, monster, dll)
         Cursor.lockState = CursorLockMode.None;
@@ -163,6 +214,8 @@ public class PauseController : MonoBehaviour
     void UnfreezeSemua()
     {
         poseSaved = false;
+        IsPaused = false;
+        kunciMouseSampai = Time.unscaledTime + 0.3f;
 
         Time.timeScale = 1f;
         AudioListener.pause = false;
@@ -230,6 +283,7 @@ public class PauseController : MonoBehaviour
 
     public void RestartGame()
     {
+        IsPaused = false;
         Time.timeScale = 1f;
         AudioListener.pause = false;
         Cursor.lockState = CursorLockMode.Locked;
@@ -239,6 +293,7 @@ public class PauseController : MonoBehaviour
 
     public void ExitToMenu()
     {
+        IsPaused = false;
         Time.timeScale = 1f;
         AudioListener.pause = false;
         // Kursor harus bebas supaya tombol di MainMenu bisa diklik

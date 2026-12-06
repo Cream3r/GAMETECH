@@ -182,6 +182,20 @@ public class CameraHeadBob : MonoBehaviour
             rollAngle * weight + shakeRot.z);
     }
 
+    /// <summary>Where the camera would be without any bob/shake (world space). Used for aiming.</summary>
+    public Vector3 RestWorldPosition =>
+        transform.parent != null ? transform.parent.TransformPoint(restPosition) : restPosition;
+
+    /// <summary>Camera rotation without bob nod/roll/shake (world space): only the player's look.</summary>
+    public Quaternion RestWorldRotation
+    {
+        get
+        {
+            Quaternion local = Quaternion.Euler(player != null ? player.Pitch : 0f, 0f, 0f);
+            return transform.parent != null ? transform.parent.rotation * local : local;
+        }
+    }
+
     /// <summary>Perlin noise in the range -1..1.</summary>
     static float Noise(float t, float seed)
     {

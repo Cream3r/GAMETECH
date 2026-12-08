@@ -13,8 +13,12 @@ using UnityEngine.InputSystem;
 /// Inputs (crisp -> fuzzy):
 ///  1. Rasio Belakang (0..1): share of the last few seconds the player was moving while the camera
 ///     faced against the movement direction.            Sets: Rendah, Sedang, Tinggi
-///  2. Waktu Sejak Ancaman (s): seconds since any monster last saw the player.
+///  2. Waktu Sejak Ancaman (s): seconds since any monster last saw the player (an ambush also counts).
 ///                                                       Sets: Baru, Sedang, Lama
+///  3. Progres (0..1): how far the player is ahead of ALL monsters on the way to the exit.
+///     lead = min over monsters of (monster route length to exit - player route length to exit), in m.
+///     Progres = clamp01(lead / progressFullLead). 0 = a monster is still ahead (or level).
+///                                                       Sets: Rendah, Sedang, Tinggi
 /// Output:
 ///     Tingkat Ancaman (0..100).                         Sets: Rendah, Sedang, Tinggi, Sangat Tinggi
 ///
@@ -44,6 +48,12 @@ public class FuzzyDirector : MonoBehaviour
     [Range(-1f, 0f)] public float backwardDot = -0.3f;
     [Tooltip("Player must move faster than this (m/s) for a sample to count as walking backwards.")]
     public float minMoveSpeed = 0.5f;
+
+    [Header("Input 3 - Progres (ahead of both monsters, via NavMesh route to the exit)")]
+    [Tooltip("Lead (m) over the monster closest to the exit at which Progres reaches 1.")]
+    public float progressFullLead = 30f;
+    [Tooltip("A route that stops this close (m) to the exit collider counts as reaching the exit (the Finish box blocks the baked NavMesh).")]
+    public float exitReachTolerance = 3f;
 
     [Header("Evaluation")]
     [Tooltip("Seconds between fuzzy evaluations.")]
@@ -84,10 +94,13 @@ public class FuzzyDirector : MonoBehaviour
     // ---- runtime ----
     public float BackwardRatio { get; private set; }
     public float TimeSinceThreat { get; private set; }
+    public float Progress { get; private set; }
+    /// <summary>Meters the player is ahead of the monster closest to the exit (negative = a monster is ahead).</summary>
+    public float Lead { get; private set; }
     public float Threat { get; private set; }
 
     MamdaniSystem fis;
-    FuzzyVariable inRatio, inTime, outThreat;
+    FuzzyVariable inRatio, inTime, inProgress, outThreat;
     CharacterController playerController;
 
     bool[] samples;
@@ -132,7 +145,7 @@ public class FuzzyDirector : MonoBehaviour
         cueSource.dopplerLevel = 0f;
     }
 
-    /// <summary>The whole fuzzy model: membership functions and the 9 rules.</summary>
+    /// <summary>The whole fuzzy model: membership functions and the 27 rules.</summary>
     void BuildFuzzySystem()
     {
         inRatio = new FuzzyVariable("Rasio Belakang", 0f, 1f)
@@ -145,25 +158,47 @@ public class FuzzyDirector : MonoBehaviour
             .Add(FuzzySet.Triangle("Sedang", 15f, 35f, 55f))
             .Add(FuzzySet.Trapezoid("Lama", 45f, 70f, 120f, 120f));
 
+        inProgress = new FuzzyVariable("Progres", 0f, 1f)
+            .Add(FuzzySet.Trapezoid("Rendah", 0f, 0f, 0.1f, 0.3f))
+            .Add(FuzzySet.Triangle("Sedang", 0.15f, 0.4f, 0.65f))
+            .Add(FuzzySet.Trapezoid("Tinggi", 0.5f, 0.75f, 1f, 1f));
+
         outThreat = new FuzzyVariable("Tingkat Ancaman", 0f, 100f)
             .Add(FuzzySet.Trapezoid("Rendah", 0f, 0f, 15f, 35f))
             .Add(FuzzySet.Triangle("Sedang", 20f, 45f, 65f))
             .Add(FuzzySet.Triangle("Tinggi", 50f, 70f, 85f))
             .Add(FuzzySet.Trapezoid("Sangat Tinggi", 75f, 90f, 100f, 100f));
 
-        fis = new MamdaniSystem(outThreat, inRatio, inTime);
+        fis = new MamdaniSystem(outThreat, inRatio, inTime, inProgress);
 
-        //              Rasio \ Waktu   Baru      Sedang    Lama
-        string[,] table = {
-            /* Rendah */ { "Rendah", "Rendah", "Sedang" },
-            /* Sedang */ { "Rendah", "Sedang", "Tinggi" },
-            /* Tinggi */ { "Sedang", "Tinggi", "Sangat Tinggi" },
+        // table[progres][rasio][waktu]. Columns: Waktu Baru, Sedang, Lama.
+        string[][,] table = {
+            // Progres Rendah (a monster is still ahead): the original 9 rules.
+            new string[,] {
+                /* Rasio Rendah */ { "Rendah", "Rendah", "Sedang" },
+                /* Rasio Sedang */ { "Rendah", "Sedang", "Tinggi" },
+                /* Rasio Tinggi */ { "Sedang", "Tinggi", "Sangat Tinggi" },
+            },
+            // Progres Sedang (just got past both monsters).
+            new string[,] {
+                /* Rasio Rendah */ { "Rendah", "Sedang", "Tinggi" },
+                /* Rasio Sedang */ { "Rendah", "Sedang", "Tinggi" },
+                /* Rasio Tinggi */ { "Sedang", "Tinggi", "Sangat Tinggi" },
+            },
+            // Progres Tinggi (well ahead of both monsters): also forward-facing players get ambushed.
+            new string[,] {
+                /* Rasio Rendah */ { "Rendah", "Tinggi", "Sangat Tinggi" },
+                /* Rasio Sedang */ { "Sedang", "Tinggi", "Sangat Tinggi" },
+                /* Rasio Tinggi */ { "Sedang", "Sangat Tinggi", "Sangat Tinggi" },
+            },
         };
-        string[] ratioSets = { "Rendah", "Sedang", "Tinggi" };
+        string[] lmh = { "Rendah", "Sedang", "Tinggi" };
         string[] timeSets = { "Baru", "Sedang", "Lama" };
-        for (int r = 0; r < 3; r++)
-            for (int t = 0; t < 3; t++)
-                fis.AddRule(new FuzzyRule(outThreat.Get(table[r, t]), inRatio.Get(ratioSets[r]), inTime.Get(timeSets[t])));
+        for (int p = 0; p < 3; p++)
+            for (int r = 0; r < 3; r++)
+                for (int t = 0; t < 3; t++)
+                    fis.AddRule(new FuzzyRule(outThreat.Get(table[p][r, t]),
+                        inRatio.Get(lmh[r]), inTime.Get(timeSets[t]), inProgress.Get(lmh[p])));
     }
 
     // ---------------- Loop ----------------
@@ -225,7 +260,87 @@ public class FuzzyDirector : MonoBehaviour
             if (m != null) last = Mathf.Max(last, m.LastSawPlayerTime);
         TimeSinceThreat = Time.time - last;
 
-        Threat = fis.Evaluate(BackwardRatio, TimeSinceThreat);
+        // Input 3: how far the player is ahead of every monster on the way to the exit.
+        LastRouteProblem = "";
+        Lead = ComputeLead();
+        Progress = Mathf.Clamp01(Lead / Mathf.Max(0.01f, progressFullLead));
+
+        Threat = fis.Evaluate(BackwardRatio, TimeSinceThreat, Progress);
+    }
+
+    /// <summary>
+    /// min over monsters of (monster route length to exit - player route length to exit).
+    /// Positive = the player is closer to the exit than every monster (both monsters are behind).
+    /// Monsters whose route can't be computed are skipped. No route at all = -1 (counts as not past).
+    /// </summary>
+    float ComputeLead()
+    {
+        float playerLen = RouteLengthToExit(player.transform.position);
+        if (playerLen < 0f) return -1f;
+        float lead = float.MaxValue;
+        foreach (MonsterAI m in monsters)
+        {
+            if (m == null) continue;
+            float len = RouteLengthToExit(m.transform.position);
+            if (len < 0f) continue;
+            lead = Mathf.Min(lead, len - playerLen);
+        }
+        return lead == float.MaxValue ? -1f : lead;
+    }
+
+    NavMeshPath routePath;
+    /// <summary>NavMesh route length from a point to the exit, or -1 if there is none.</summary>
+    float RouteLengthToExit(Vector3 from)
+    {
+        if (routePath == null) routePath = new NavMeshPath();
+        if (!TryRouteToExit(from, routePath, out _, out string why))
+        {
+            LastRouteProblem = why;
+            return -1f;
+        }
+        return PathLength(routePath.corners);
+    }
+
+    /// <summary>Why the last route to the exit failed (shown in the F3 overlay). Empty = OK.</summary>
+    public string LastRouteProblem { get; private set; } = "";
+
+    /// <summary>
+    /// NavMesh route from a point to the exit.
+    /// The Finish object is a solid box when the NavMesh is baked, so the NavMesh stops in front of it
+    /// (and may even sit on top of it). So: the target is the bottom of the exit collider on the side
+    /// closest to 'from', and a PARTIAL path counts as reaching the exit if it ends within
+    /// exitReachTolerance meters of the exit collider.
+    /// </summary>
+    bool TryRouteToExit(Vector3 from, NavMeshPath path, out NavMeshHit start, out string reason)
+    {
+        start = default;
+        reason = null;
+        if (exit == null) { reason = "no exit (FinishZone) set"; return false; }
+        if (!NavMesh.SamplePosition(from, out start, 3f, NavMesh.AllAreas)) { reason = "player/monster not on NavMesh"; return false; }
+
+        Collider exitCol = exit.GetComponent<Collider>();
+        Vector3 target = exit.position;
+        if (exitCol != null)
+        {
+            target = exitCol.ClosestPoint(from);
+            target.y = exitCol.bounds.min.y;
+        }
+        if (!NavMesh.SamplePosition(target, out NavMeshHit end, 5f, NavMesh.AllAreas)) { reason = "exit not on NavMesh"; return false; }
+
+        if (!NavMesh.CalculatePath(start.position, end.position, NavMesh.AllAreas, path) || path.corners.Length < 2)
+        { reason = "no route to the exit"; return false; }
+        if (path.status == NavMeshPathStatus.PathComplete) return true;
+
+        if (path.status == NavMeshPathStatus.PathPartial)
+        {
+            Vector3 last = path.corners[path.corners.Length - 1];
+            float gap = exitCol != null ? Mathf.Sqrt(exitCol.bounds.SqrDistance(last)) : Vector3.Distance(last, exit.position);
+            if (gap <= exitReachTolerance) return true;
+            reason = $"route stops {gap:0.0} m from the exit (tolerance {exitReachTolerance:0.0} m)";
+            return false;
+        }
+        reason = "no complete route to the exit";
+        return false;
     }
 
     void Act()
@@ -324,14 +439,8 @@ public class FuzzyDirector : MonoBehaviour
         reason = null;
         if (exit == null) { reason = "no exit (FinishZone) set"; return result; }
 
-        Vector3 from = player.transform.position;
-        if (!NavMesh.SamplePosition(from, out NavMeshHit start, 3f, NavMesh.AllAreas)) { reason = "player not on NavMesh"; return result; }
-        if (!NavMesh.SamplePosition(exit.position, out NavMeshHit end, 5f, NavMesh.AllAreas)) { reason = "exit not on NavMesh"; return result; }
-
         NavMeshPath path = new NavMeshPath();
-        if (!NavMesh.CalculatePath(start.position, end.position, NavMesh.AllAreas, path) ||
-            path.status != NavMeshPathStatus.PathComplete || path.corners.Length < 2)
-        { reason = "no complete route to the exit"; return result; }
+        if (!TryRouteToExit(player.transform.position, path, out NavMeshHit start, out reason)) return result;
 
         if (requireHeadingToExit)
         {
@@ -416,6 +525,7 @@ public class FuzzyDirector : MonoBehaviour
     // ---------------- Debug overlay (F3) ----------------
 
     GUIStyle style;
+    float overlayHeight = 520f;
     Texture2D white;
 
     void OnGUI()
@@ -424,20 +534,23 @@ public class FuzzyDirector : MonoBehaviour
         if (style == null) style = new GUIStyle(GUI.skin.label) { fontSize = 13, richText = true };
         if (white == null) white = Texture2D.whiteTexture;
 
-        const float w = 360f;
+        const float w = 470f;
         float x = Screen.width - w - 10f, y = 10f;
-        GUI.Box(new Rect(x - 6f, y - 4f, w + 12f, 470f), GUIContent.none);
+        GUI.Box(new Rect(x - 6f, y - 4f, w + 12f, overlayHeight), GUIContent.none);
+        float top = y;
 
         Line(ref x, ref y, $"<b>FUZZY DIRECTOR</b>  (F3)");
         Line(ref x, ref y, $"Rasio Belakang: <b>{BackwardRatio:0.00}</b>   " + Memberships(inRatio, BackwardRatio));
         Line(ref x, ref y, $"Waktu Sejak Ancaman: <b>{TimeSinceThreat:0.0}s</b>   " + Memberships(inTime, TimeSinceThreat));
+        Line(ref x, ref y, $"Progres: <b>{Progress:0.00}</b> (unggul {Lead:0.0} m)   " + Memberships(inProgress, Progress));
+        if (!string.IsNullOrEmpty(LastRouteProblem)) Line(ref x, ref y, $"<color=#ff7777>Rute: {LastRouteProblem}</color>");
         y += 4f;
 
         Line(ref x, ref y, "<b>Aturan aktif</b>");
         foreach (FuzzyRule r in fis.rules)
         {
             if (r.strength <= 0f) continue;
-            Line(ref x, ref y, $"  {r.strength:0.00}  IF Rasio {r.antecedents[0].name} AND Waktu {r.antecedents[1].name} THEN {r.consequent.name}");
+            Line(ref x, ref y, $"  {r.strength:0.00}  IF Rasio {r.antecedents[0].name} AND Waktu {r.antecedents[1].name} AND Progres {r.antecedents[2].name} THEN {r.consequent.name}");
         }
         y += 4f;
 
@@ -473,11 +586,12 @@ public class FuzzyDirector : MonoBehaviour
         Line(ref x, ref y, $"Aksi terakhir: {lastAction}");
         foreach (MonsterAI m in monsters)
             if (m != null) Line(ref x, ref y, $"  {m.name}: {m.CurrentState}");
+        overlayHeight = y - top + 8f; // box fits the content (used next frame)
     }
 
     void Line(ref float x, ref float y, string text)
     {
-        GUI.Label(new Rect(x, y, 360f, 20f), text, style);
+        GUI.Label(new Rect(x, y, 470f, 20f), text, style);
         y += 18f;
     }
 

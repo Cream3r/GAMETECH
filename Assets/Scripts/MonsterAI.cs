@@ -102,7 +102,7 @@ public class MonsterAI : MonoBehaviour
     public bool IsFrozen => state == State.Frozen;
     public NavMeshAgent Agent => agent;
     /// <summary>
-    /// Time.time of the last frame this monster really saw the player.
+    /// Time.time of the last frame this monster really saw the player, or of its last FuzzyDirector ambush.
     /// Unlike lastEncounterTime it is NOT reset by the hunting logic, so FuzzyDirector can use it.
     /// </summary>
     public float LastSawPlayerTime { get; private set; }
@@ -420,6 +420,9 @@ public class MonsterAI : MonoBehaviour
         if (toPlayer.sqrMagnitude > 0.01f) transform.rotation = Quaternion.LookRotation(toPlayer);
 
         lastEncounterTime = Time.time;
+        // An ambush counts as a threat: resets FuzzyDirector's "Waktu Sejak Ancaman",
+        // so it can't ambush again right after the cooldown if this monster never sees the player.
+        LastSawPlayerTime = Time.time;
         if (state == State.Chase) state = State.Patrol; // so StartChase runs fully (speed, scream)
         StartChase();
         targetPosition = player.position;

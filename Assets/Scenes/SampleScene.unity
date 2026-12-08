@@ -57705,13 +57705,14 @@ MonoBehaviour:
   samplesPerSecond: 10
   backwardDot: -0.3
   minMoveSpeed: 0.5
+  progressFullLead: 15
   evaluateInterval: 0.5
   cueThreshold: 40
   ambushThreshold: 60
   cueCooldown: 12
-  ambushCheckInterval: 2
-  ambushChanceScale: 0.35
-  ambushCooldown: 30
+  ambushCheckInterval: 1
+  ambushChanceScale: 1
+  ambushCooldown: 10
   minAheadDistance: 8
   maxAheadDistance: 15
   minPathToPlayer: 6
@@ -57722,7 +57723,7 @@ MonoBehaviour:
   cueVolume: 0.9
   cueDuration: 2.5
   cueMaxDistance: 25
-  showOverlay: 1
+  showOverlay: 0
   logToConsole: 1
 --- !u!4 &1583414319
 Transform:

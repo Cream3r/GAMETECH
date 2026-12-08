@@ -1,7 +1,7 @@
 using UnityEngine;
 
 /// <summary>
-/// Player footstep sound (Run_on_Concrete loop).
+/// Player footstep sound (Footsteps_Run loop: run sound, played slower and quieter when walking).
 /// Running = normal speed and volume. Walking = slower and quieter. Standing = silent.
 /// Put this on the Player (same object as PlayerMovement).
 /// </summary>

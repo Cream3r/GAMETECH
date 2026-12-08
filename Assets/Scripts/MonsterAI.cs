@@ -99,6 +99,13 @@ public class MonsterAI : MonoBehaviour
     [Header("Debug")]
     [SerializeField] State state = State.Patrol;
     public State CurrentState => state;
+    public bool IsFrozen => state == State.Frozen;
+    public NavMeshAgent Agent => agent;
+    /// <summary>
+    /// Time.time of the last frame this monster really saw the player.
+    /// Unlike lastEncounterTime it is NOT reset by the hunting logic, so FuzzyDirector can use it.
+    /// </summary>
+    public float LastSawPlayerTime { get; private set; }
 
     NavMeshAgent agent;
     CharacterController playerController;
@@ -129,6 +136,7 @@ public class MonsterAI : MonoBehaviour
         }
         if (player != null) playerController = player.GetComponent<CharacterController>();
         lastEncounterTime = Time.time;
+        LastSawPlayerTime = Time.time;
         SetupRunOverride();
     }
 
@@ -208,7 +216,7 @@ public class MonsterAI : MonoBehaviour
         }
 
         // 3. Spotted the player -> chase.
-        if (seesPlayer) lastEncounterTime = Time.time;
+        if (seesPlayer) { lastEncounterTime = Time.time; LastSawPlayerTime = Time.time; }
         if (seesPlayer && state != State.Chase) StartChase();
 
         switch (state)
@@ -393,6 +401,30 @@ public class MonsterAI : MonoBehaviour
         agent.speed = runSpeed;
         chaseRepathTimer = 0f;
         ChaseStarted?.Invoke();
+    }
+
+    /// <summary>
+    /// Used by FuzzyDirector: teleport to a spot (on the NavMesh, out of the player's view)
+    /// and start chasing the player right away. Returns false if the warp failed.
+    /// </summary>
+    public bool Ambush(Vector3 position)
+    {
+        if (!enabled || player == null) return false;
+        if (state == State.Frozen) ExitFrozen();
+        if (!agent.Warp(position)) return false;
+
+        agent.ResetPath();
+        agent.isStopped = false;
+        Vector3 toPlayer = player.position - transform.position;
+        toPlayer.y = 0f;
+        if (toPlayer.sqrMagnitude > 0.01f) transform.rotation = Quaternion.LookRotation(toPlayer);
+
+        lastEncounterTime = Time.time;
+        if (state == State.Chase) state = State.Patrol; // so StartChase runs fully (speed, scream)
+        StartChase();
+        targetPosition = player.position;
+        agent.SetDestination(targetPosition);
+        return true;
     }
 
     /// <summary>Stops all movement and turns the AI off (used by the jumpscare).</summary>

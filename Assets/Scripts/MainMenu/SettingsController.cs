@@ -16,6 +16,15 @@ public class SettingsController : MonoBehaviour
     public TMP_Text persenText;
     public AudioSource bgmSource;    // drag AudioSource musik di sini, sisanya otomatis dianggap SFX
 
+    [Header("Sensitivitas mouse (opsional)")]
+    public Slider sensitivitySlider;
+    [Tooltip("Sensitivitas awal kalau pemain belum pernah mengubahnya (sama dengan PlayerMovement).")]
+    public float defaultSensitivity = 0.1f;
+
+    /// <summary>Sensitivitas mouse yang disimpan (dipakai PlayerMovement saat mulai).</summary>
+    public static bool AdaSensitivitas => PlayerPrefs.HasKey("sensitivity");
+    public static float Sensitivitas => PlayerPrefs.GetFloat("sensitivity", 0.1f);
+
     void Start()
     {
         bool sfx = PlayerPrefs.GetInt("sfx", 1) == 1;
@@ -29,6 +38,14 @@ public class SettingsController : MonoBehaviour
         sfxToggle.onValueChanged.AddListener(SetSfx);
         if (bgmToggle != null) bgmToggle.onValueChanged.AddListener(SetBgm);
         volumeSlider.onValueChanged.AddListener(SetVolume);
+
+        if (sensitivitySlider != null)
+        {
+            float sens = PlayerPrefs.GetFloat("sensitivity", defaultSensitivity);
+            sensitivitySlider.SetValueWithoutNotify(sens);
+            sensitivitySlider.onValueChanged.AddListener(SetSensitivity);
+            SetSensitivity(sens);
+        }
 
         SetSfx(sfx);
         SetBgm(bgm);
@@ -53,6 +70,13 @@ public class SettingsController : MonoBehaviour
     {
         if (bgmSource != null) bgmSource.mute = !aktif;
         PlayerPrefs.SetInt("bgm", aktif ? 1 : 0);
+    }
+
+    public void SetSensitivity(float nilai)
+    {
+        PlayerPrefs.SetFloat("sensitivity", nilai);
+        foreach (PlayerMovement pm in FindObjectsByType<PlayerMovement>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+            pm.mouseSensitivity = nilai;
     }
 
     public void SetVolume(float nilai)

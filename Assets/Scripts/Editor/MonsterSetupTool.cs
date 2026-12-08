@@ -39,7 +39,7 @@ public class MonsterSetupTool : EditorWindow
         if (monsterPrefab == null) monsterPrefab = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Prefab/Monster.prefab");
         if (nearSound == null) nearSound = AssetDatabase.LoadAssetAtPath<AudioClip>("Assets/Sound/MonsterNear.wav");
         if (screamSound == null) screamSound = AssetDatabase.LoadAssetAtPath<AudioClip>("Assets/Sound/MonsterScream.wav");
-        if (footstepSound == null) footstepSound = AssetDatabase.LoadAssetAtPath<AudioClip>("Assets/Sound/Run_on_Concrete_Sound_Effect.wav");
+        if (footstepSound == null) footstepSound = AssetDatabase.LoadAssetAtPath<AudioClip>("Assets/Sound/Footsteps_Run.wav");
         if (screamAnimation == null)
         {
             foreach (Object o in AssetDatabase.LoadAllAssetsAtPath("Assets/Animations/Zombie Scream.fbx"))

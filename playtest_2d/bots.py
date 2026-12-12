@@ -27,7 +27,7 @@ class BaseBot:
 
         for idx, m in enumerate(env.monsters):
             d = math.hypot(m.r - p.r, m.c - p.c)
-            if p.camera_can_see(env.maze, m.r, m.c) and d <= 20.0:
+            if p.can_see_in_light(env.maze, m.r, m.c):
                 self.encountered_any = True
                 if d < visible_d:
                     visible_d = d
@@ -62,13 +62,13 @@ class BaseBot:
             self.pending_threat_id = None
             if self.known_threat_id is not None:
                 m = env.monsters[self.known_threat_id]
-                if math.hypot(m.r - p.r, m.c - p.c) > 22.0:
+                if math.hypot(m.r - p.r, m.c - p.c) > 18.0:
                     self.known_threat_id = None
 
         if self.known_threat_id is not None:
             m = env.monsters[self.known_threat_id]
             d = math.hypot(m.r - p.r, m.c - p.c)
-            if d <= 20.0:
+            if d <= 18.0:
                 return self.known_threat_id, d
         return None, float("inf")
 
@@ -109,19 +109,17 @@ class ExperiencedBackwardBot(BaseBot):
         backward_phase = self.encountered_any or (0 <= exit_dist <= 420)
 
         run = True
-        flashlight_on = False
+        flashlight_on = p.flashlight.battery > 0.0
         desired_yaw = move_yaw
 
         if threat_idx is not None and threat_d <= 15.5 and p.flashlight.battery > 0.0:
             m = env.monsters[threat_idx]
             desired_yaw = math.atan2(m.r - p.r, m.c - p.c)
-            flashlight_on = True
             # Slow down slightly when actively holding flashlight aim on a close monster
             run = threat_d > 5.0
         elif backward_phase:
             # Walk backwards toward the exit, sweeping flashlight behind
             desired_yaw = wrap_angle(move_yaw + math.pi)
-            flashlight_on = p.flashlight.battery > 0.0 and env.t > 5.0
             run = True
 
         return (move_r, move_c), run, desired_yaw, flashlight_on
@@ -166,13 +164,12 @@ class NormalRunnerBot(BaseBot):
             move_r, move_c = self.detour_dir
 
         desired_yaw = math.atan2(move_r, move_c)
-        flashlight_on = False
+        flashlight_on = p.flashlight.battery > 0.0
         run = True
 
         if threat_idx is not None and threat_d <= 14.5:
             m = env.monsters[threat_idx]
             desired_yaw = math.atan2(m.r - p.r, m.c - p.c)
-            flashlight_on = p.flashlight.battery > 0.0
             if threat_d < 8.0:
                 # Back away from close threat while shining light
                 move_r, move_c = exit_r, exit_c
@@ -246,11 +243,10 @@ class ExplorerBot(BaseBot):
 
         threat_idx, threat_d = self._perceive_threat(dt)
         run = threat_idx is not None
-        flashlight_on = False
+        flashlight_on = p.flashlight.battery > 0.0
         if threat_idx is not None and threat_d <= 14.5:
             m = env.monsters[threat_idx]
             desired_yaw = math.atan2(m.r - p.r, m.c - p.c)
-            flashlight_on = p.flashlight.battery > 0.0
 
         return (move_r, move_c), run, desired_yaw, flashlight_on
 

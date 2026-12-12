@@ -84,7 +84,6 @@ class MazeMap:
 
     def has_los(self, r0: float, c0: float, r1: float, c1: float) -> bool:
         """Amanatides-Woo grid DDA raycast; returns False if any wall cell lies between points."""
-        grid = self.grid
         r = int(math.floor(r0))
         c = int(math.floor(c0))
         end_r = int(math.floor(r1))
@@ -256,6 +255,7 @@ class PlayerState:
 
         self.is_moving = False
         self.is_running = False
+        self.dark_vision_range = 3.5  # matches Player Point Light range in SampleScene
         self.cam_cos_half = math.cos(math.radians(45.0))  # 90 deg horizontal FOV
         self.flashlight = FlashlightState()
 
@@ -270,6 +270,14 @@ class PlayerState:
         if dot < self.cam_cos_half:
             return False
         return maze.has_los(self.r, self.c, tr, tc)
+
+    def can_see_in_light(self, maze: MazeMap, tr: float, tc: float) -> bool:
+        """Player vision: 3.5 m in darkness, or up to the 15 m / 55 deg flashlight beam tip."""
+        if not self.camera_can_see(maze, tr, tc):
+            return False
+        if math.hypot(tr - self.r, tc - self.c) <= self.dark_vision_range:
+            return True
+        return self.flashlight.is_illuminating(maze, self.r, self.c, self.yaw, tr, tc)
 
 
 class MonsterState:

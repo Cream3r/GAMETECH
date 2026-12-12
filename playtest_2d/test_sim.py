@@ -1,13 +1,14 @@
 """Unit tests and verification for the 2D array maze simulator and Mamdani fuzzy engine."""
 
-import sys
+import math
 import pathlib
+import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 from bots import BOT_PROFILES
 from fuzzy import build_director_fis
-from game_env import GameEnv, MazeMap
+from game_env import GameEnv, MazeMap, PlayerState
 
 
 def scalar_mamdani_reference(fis, ratio: float, time_s: float, progress: float) -> float:
@@ -95,8 +96,37 @@ def test_determinism_and_baseline_invariants():
     assert f1 == f2, f"Non-deterministic Fuzzy: {f1} vs {f2}"
 
 
+def test_dark_and_flashlight_vision():
+    maze = MazeMap.__new__(MazeMap)
+    maze.rows, maze.cols = 25, 25
+    maze.grid_py = [[0] * 25 for _ in range(25)]
+
+    p = PlayerState(2.5, 12.5)
+    p.yaw = math.pi * 0.5  # facing +r
+
+    # Flashlight OFF: dark vision limited to 3.5 m
+    p.flashlight.set_on(False)
+    assert p.can_see_in_light(maze, 5.5, 12.5) is True   # 3.0 m ahead
+    assert p.can_see_in_light(maze, 7.5, 12.5) is False  # 5.0 m ahead
+
+    # Flashlight ON: reaches up to 15.0 m inside 55 deg cone, never past beam tip
+    p.flashlight.set_on(True)
+    assert p.can_see_in_light(maze, 12.5, 12.5) is True   # 10.0 m straight ahead
+    assert p.can_see_in_light(maze, 18.0, 12.5) is False  # 15.5 m (past 15 m tip)
+    # 8.0 m at 38 deg off-axis: inside 90 deg camera FOV, outside 55 deg spotlight cone
+    ang = math.radians(38.0)
+    assert p.can_see_in_light(maze, 2.5 + 8.0 * math.cos(ang), 12.5 + 8.0 * math.sin(ang)) is False
+
+    # Battery drained -> falls back to 3.5 m dark vision
+    p.flashlight.step(240.0)
+    assert p.flashlight.is_on is False
+    assert p.can_see_in_light(maze, 12.5, 12.5) is False
+    assert p.can_see_in_light(maze, 5.5, 12.5) is True
+
+
 if __name__ == "__main__":
     test_mamdani_fuzzy()
     test_maze_2d_array()
     test_determinism_and_baseline_invariants()
+    test_dark_and_flashlight_vision()
     print("All unit tests passed!")

@@ -361,6 +361,7 @@ def write_report(
         "## 1. Ringkasan Eksekutif",
         f"- **Total run simulasi**: `{ov['n_pairs'] * 2}` run (`{ov['n_pairs']}` pasang skenario identik across `{len(profiles)}` profil pemain).",
         f"- **Representasi game**: 2D array integer `{maze.rows} x {maze.cols}` (1 sel = 1.0 m) diekstrak langsung dari `SampleScene.unity` (`shortest_path_start_to_exit = {maze.dist_to_exit_at(*maze.player_start)} m`).",
+        "- **Aturan penglihatan**: pemain hanya melihat `3.5 m` dalam gelap atau hingga ujung sorot senter (`15.0 m`, kerucut `55°`), sedangkan monster memiliki penglihatan gelap `20.0 m` (`120°`).",
         f"- **Waktu eksekusi**: `{elapsed_s:.2f}` detik.",
         f"- **Catch Rate (Pemain Tertangkap) Keseluruhan**: Baseline `{ov['baseline']['catch_rate']*100:.2f}%` -> Fuzzy `{ov['fuzzy']['catch_rate']*100:.2f}%` (**{ov['comparison']['catch_rate_diff_pp']:+.2f} pp**, McNemar exact `p = {ov['comparison']['mcnemar_p']:.3e}`, Fisher exact `p = {ov['comparison']['fisher_p']:.3e}`).",
         f"- **Escape Rate Keseluruhan**: Baseline `{ov['baseline']['escape_rate']*100:.2f}%` -> Fuzzy `{ov['fuzzy']['escape_rate']*100:.2f}%`.",

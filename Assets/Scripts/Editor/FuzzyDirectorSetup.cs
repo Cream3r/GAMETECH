@@ -42,6 +42,6 @@ public static class FuzzyDirectorSetup
         if (director.exit == null) missing += " exit(FinishZone)";
         if (director.monsters.Length == 0) missing += " monsters";
         Debug.Log($"Fuzzy Director ready: {director.monsters.Length} monster(s)." +
-                  (missing.Length > 0 ? " Not found, set by hand:" + missing : "") + " Save the scene. F3 in Play mode shows the overlay.");
+                  (missing.Length > 0 ? " Not found, set by hand:" + missing : "") + " Save the scene. O in Play mode shows the overlay, I switches the method.");
     }
 }

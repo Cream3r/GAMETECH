@@ -57704,14 +57704,78 @@ MonoBehaviour:
   windowSeconds: 8
   samplesPerSecond: 10
   backwardDot: -0.3
-  minMoveSpeed: 0.5
-  progressFullLead: 15
+  minMoveSpeed: 4
+  rendahFullUntil: 0.15
+  rendahZeroAt: 0.35
+  rasioSedangStart: 0.2
+  rasioSedangPeak: 0.45
+  rasioSedangEnd: 0.7
+  tinggiStart: 0.55
+  tinggiFullFrom: 0.75
+  startTimerOnFirstEncounter: 1
+  baruFullUntil: 10
+  baruZeroAt: 15
+  waktuSedangStart: 10
+  waktuSedangPeak: 25
+  waktuSedangEnd: 40
+  lamaStart: 25
+  lamaFullFrom: 40
+  progressWindowSeconds: 10
+  lambatFullUntil: 2.5
+  lambatZeroAt: 3.5
+  sedangStart: 2.5
+  sedangPeak: 3.5
+  sedangEnd: 4.5
+  cepatStart: 3.5
+  cepatFullFrom: 5.5
+  exitReachTolerance: 3
+  activityWindowSeconds: 10
+  pasifFullUntil: 0.15
+  pasifZeroAt: 0.4
+  normalStart: 0.25
+  normalPeak: 0.5
+  normalEnd: 0.75
+  agresifStart: 0.6
+  agresifFullFrom: 0.85
+  ruleTable: 000000000000000000000000000000000000000000000000000000000100000002000000000000000000000000000000000000000000000000000000000000000100000002000000000000000100000002000000000000000100000002000000000000000200000002000000000000000100000002000000010000000100000002000000020000000200000003000000000000000100000002000000010000000200000002000000020000000200000003000000000000000200000003000000010000000300000003000000020000000300000003000000010000000200000002000000020000000200000002000000020000000300000003000000010000000200000003000000020000000300000003000000030000000300000003000000010000000300000003000000020000000300000003000000030000000300000003000000
+  method: 0
+  sugenoRendah: 15
+  sugenoSedang: 42
+  sugenoTinggi: 66
+  sugenoSangatTinggi: 87
+  outRendahFullUntil: 15
+  outRendahZeroAt: 35
+  outSedangStart: 20
+  outSedangPeak: 45
+  outSedangEnd: 65
+  outTinggiStart: 50
+  outTinggiPeak: 70
+  outTinggiEnd: 85
+  outSangatTinggiStart: 75
+  outSangatTinggiFullFrom: 90
   evaluateInterval: 0.5
-  cueThreshold: 40
-  ambushThreshold: 60
-  cueCooldown: 12
-  ambushCheckInterval: 1
-  ambushChanceScale: 1
+  effects:
+  - name: Rendah
+    actionChance: 0
+    nearNodeChance: 70
+    rollInterval: 1
+    maxAmbushRolls: 10
+  - name: Sedang
+    actionChance: 10
+    nearNodeChance: 70
+    rollInterval: 1
+    maxAmbushRolls: 10
+  - name: Tinggi
+    actionChance: 60
+    nearNodeChance: 80
+    rollInterval: 1
+    maxAmbushRolls: 10
+  - name: Sangat Tinggi
+    actionChance: 90
+    nearNodeChance: 90
+    rollInterval: 1
+    maxAmbushRolls: 10
+  cueLeadTime: 2
   ambushCooldown: 10
   minAheadDistance: 8
   maxAheadDistance: 15

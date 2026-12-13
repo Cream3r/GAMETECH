@@ -15,21 +15,52 @@ using UnityEngine.InputSystem;
 ///     faced against the movement direction.            Sets: Rendah, Sedang, Tinggi
 ///  2. Waktu Sejak Ancaman (s): seconds since any monster last saw the player (an ambush also counts).
 ///                                                       Sets: Baru, Sedang, Lama
-///  3. Progres (0..1): how far the player is ahead of ALL monsters on the way to the exit.
-///     lead = min over monsters of (monster route length to exit - player route length to exit), in m.
-///     Progres = clamp01(lead / progressFullLead). 0 = a monster is still ahead (or level).
-///                                                       Sets: Rendah, Sedang, Tinggi
+///  3. Kecepatan Progres (m/s): how fast the player's NavMesh route length to the exit shrank over the
+///     last progressWindowSeconds. Getting lost / wrong turns = low, a player who knows the way = high.
+///     Clamped to 0..SpeedMax (7.5 m/s = the player's run speed).      Sets: Lambat, Sedang, Cepat
+///  4. Aktivitas Gerak (0..1): average over the last activityWindowSeconds of
+///     standing still = 0, walking = 0.5, running = 1.   Sets: Pasif, Normal, Agresif
 /// Output:
 ///     Tingkat Ancaman (0..100).                         Sets: Rendah, Sedang, Tinggi, Sangat Tinggi
 ///
-/// What the output does:
-///  - below cueThreshold      : nothing.
-///  - cueThreshold..ambush    : a monster sound (nearLoop) plays from a point ahead of the player.
-///  - above ambushThreshold   : chance that the monster furthest from the player (not lit, not chasing)
-///                              is moved to a hidden spot ahead of the player and starts chasing.
+/// What the output does: every output set (Rendah, Sedang, Tinggi, Sangat Tinggi) has its own effect
+/// settings (ThreatEffect). The crisp threat belongs to some sets at once, so the effect used is the
+/// average of those settings weighted by the membership degrees:
+///  - action chance : chance per roll of an action: the cue sound (nearLoop) plays at a hidden spot ahead
+///                    of the player, and cueLeadTime seconds later the monster furthest from the player
+///                    (not lit, not chasing) appears there and chases. Cue and ambush always come together.
+///  - node chance   : chance that a patrolling monster picks the waypoint closest to the player next.
+///  - roll interval : seconds between rolls.
+///  - max rolls     : action rolls each set allows after every monster encounter (not mixed: a roll
+///                    counts for the set the threat belongs to most).
 ///
-/// Press F3 to show / hide the debug overlay (also works in builds).
+/// Press O to show / hide the debug overlay and I to switch the inference method (also in builds;
+/// no F-keys, so a browser build does not open the browser's own features).
 /// </summary>
+/// <summary>Output set of a rule (Tingkat Ancaman).</summary>
+public enum ThreatLevel { Rendah, Sedang, Tinggi, SangatTinggi }
+
+/// <summary>What one Tingkat Ancaman set does in the game. Mixed by membership degree at run time.</summary>
+[System.Serializable]
+public class ThreatEffect
+{
+    public string name;
+    [Tooltip("Peluang (%) per undian terjadi aksi: suara monster (cue) diputar di titik spawn di depan pemain, lalu setelah jeda monster muncul di titik itu dan mengejar (ambush). Cue dan ambush selalu terjadi bersama.")]
+    [UnityEngine.Serialization.FormerlySerializedAs("ambushChance")]
+    [Range(0f, 100f)] public float actionChance;
+    [Tooltip("Peluang (%) monster yang sedang patroli memilih node terdekat ke pemain saat memilih node berikutnya.")]
+    [Range(0f, 100f)] public float nearNodeChance;
+    [Tooltip("Jarak waktu (detik) antar undian aksi.")]
+    [Range(0.5f, 10f)] public float rollInterval = 1f;
+    [Tooltip("Jatah undian aksi tingkat ini setelah setiap pertemuan dengan monster (atau ambush). Undian dihitung ke tingkat dengan derajat keanggotaan terbesar.")]
+    [Range(0, 30)] public int maxAmbushRolls = 10;
+
+    public ThreatEffect(string name, float action, float node, float interval, int maxRolls)
+    {
+        this.name = name; actionChance = action; nearNodeChance = node; rollInterval = interval; maxAmbushRolls = maxRolls;
+    }
+}
+
 public class FuzzyDirector : MonoBehaviour
 {
     [Header("References (filled automatically if empty)")]
@@ -49,25 +80,185 @@ public class FuzzyDirector : MonoBehaviour
     [Tooltip("Player must move faster than this (m/s) for a sample to count as walking backwards.")]
     public float minMoveSpeed = 0.5f;
 
-    [Header("Input 3 - Progres (ahead of both monsters, via NavMesh route to the exit)")]
-    [Tooltip("Lead (m) over the monster closest to the exit at which Progres reaches 1.")]
-    public float progressFullLead = 30f;
+    [Header("Himpunan Rasio Belakang (0-1) - bisa digeser saat Play")]
+    [Tooltip("Rendah: derajat 1 dari 0 sampai nilai ini.")]
+    [Range(0f, 1f)] public float rendahFullUntil = 0.15f;
+    [Tooltip("Rendah: derajat turun dan menjadi 0 di nilai ini.")]
+    [Range(0f, 1f)] public float rendahZeroAt = 0.35f;
+    [Tooltip("Sedang (segitiga): mulai naik dari 0 di nilai ini.")]
+    [Range(0f, 1f)] public float rasioSedangStart = 0.2f;
+    [Tooltip("Sedang (segitiga): puncak, derajat 1.")]
+    [Range(0f, 1f)] public float rasioSedangPeak = 0.45f;
+    [Tooltip("Sedang (segitiga): kembali 0 di nilai ini.")]
+    [Range(0f, 1f)] public float rasioSedangEnd = 0.7f;
+    [Tooltip("Tinggi: mulai naik dari 0 di nilai ini.")]
+    [Range(0f, 1f)] public float tinggiStart = 0.55f;
+    [Tooltip("Tinggi: derajat 1 dari nilai ini sampai 1.")]
+    [Range(0f, 1f)] public float tinggiFullFrom = 0.75f;
+
+    /// <summary>Top of the Waktu Sejak Ancaman range (s).</summary>
+    public const float TimeMax = 120f;
+
+    [Header("Input 2 - Waktu Sejak Ancaman")]
+    [Tooltip("Aktif: waktu tetap 0 dan tidak ada cue/ambush sampai pemain pertama kali dilihat monster.")]
+    public bool startTimerOnFirstEncounter = true;
+
+    [Header("Himpunan Waktu Sejak Ancaman (detik) - bisa digeser saat Play")]
+    [Tooltip("Baru: derajat 1 dari 0 sampai nilai ini.")]
+    [Range(0f, TimeMax)] public float baruFullUntil = 10f;
+    [Tooltip("Baru: derajat turun dan menjadi 0 di nilai ini.")]
+    [Range(0f, TimeMax)] public float baruZeroAt = 25f;
+    [Tooltip("Sedang (segitiga): mulai naik dari 0 di nilai ini.")]
+    [Range(0f, TimeMax)] public float waktuSedangStart = 15f;
+    [Tooltip("Sedang (segitiga): puncak, derajat 1.")]
+    [Range(0f, TimeMax)] public float waktuSedangPeak = 35f;
+    [Tooltip("Sedang (segitiga): kembali 0 di nilai ini.")]
+    [Range(0f, TimeMax)] public float waktuSedangEnd = 55f;
+    [Tooltip("Lama: mulai naik dari 0 di nilai ini.")]
+    [Range(0f, TimeMax)] public float lamaStart = 45f;
+    [Tooltip("Lama: derajat 1 dari nilai ini sampai TimeMax.")]
+    [Range(0f, TimeMax)] public float lamaFullFrom = 70f;
+
+    [Header("Input 3 - Kecepatan Progres (route length to the exit, via NavMesh)")]
+    [Tooltip("Sliding window (seconds of play) over which the route-length decrease is measured.")]
+    public float progressWindowSeconds = 10f;
+
+    /// <summary>Top of the Kecepatan Progres range (m/s) = the player's run speed (Player prefab: 7.5 m/s).</summary>
+    public const float SpeedMax = 7.5f;
+
+    [Header("Himpunan Kecepatan Progres (m/s) - bisa digeser saat Play")]
+    [Tooltip("Lambat: derajat 1 dari 0 sampai nilai ini.")]
+    [Range(0f, SpeedMax)] public float lambatFullUntil = 0.5f;
+    [Tooltip("Lambat: derajat turun dan menjadi 0 di nilai ini.")]
+    [Range(0f, SpeedMax)] public float lambatZeroAt = 1.1f;
+    [Tooltip("Sedang (segitiga): mulai naik dari 0 di nilai ini.")]
+    [Range(0f, SpeedMax)] public float sedangStart = 0.5f;
+    [Tooltip("Sedang (segitiga): puncak, derajat 1.")]
+    [Range(0f, SpeedMax)] public float sedangPeak = 1.2f;
+    [Tooltip("Sedang (segitiga): kembali 0 di nilai ini.")]
+    [Range(0f, SpeedMax)] public float sedangEnd = 1.9f;
+    [Tooltip("Cepat: mulai naik dari 0 di nilai ini.")]
+    [Range(0f, SpeedMax)] public float cepatStart = 1.4f;
+    [Tooltip("Cepat: derajat 1 dari nilai ini sampai SpeedMax.")]
+    [Range(0f, SpeedMax)] public float cepatFullFrom = 2.4f;
     [Tooltip("A route that stops this close (m) to the exit collider counts as reaching the exit (the Finish box blocks the baked NavMesh).")]
     public float exitReachTolerance = 3f;
+
+    [Header("Input 4 - Aktivitas Gerak (diam = 0, jalan = 0.5, lari = 1)")]
+    [Tooltip("Sliding window (seconds) over which the activity samples are averaged.")]
+    public float activityWindowSeconds = 10f;
+
+    [Header("Himpunan Aktivitas Gerak (0-1) - bisa digeser saat Play")]
+    [Tooltip("Pasif: derajat 1 dari 0 sampai nilai ini.")]
+    [Range(0f, 1f)] public float pasifFullUntil = 0.15f;
+    [Tooltip("Pasif: derajat turun dan menjadi 0 di nilai ini.")]
+    [Range(0f, 1f)] public float pasifZeroAt = 0.4f;
+    [Tooltip("Normal (segitiga): mulai naik dari 0 di nilai ini.")]
+    [Range(0f, 1f)] public float normalStart = 0.25f;
+    [Tooltip("Normal (segitiga): puncak, derajat 1 (0.5 = selalu jalan).")]
+    [Range(0f, 1f)] public float normalPeak = 0.5f;
+    [Tooltip("Normal (segitiga): kembali 0 di nilai ini.")]
+    [Range(0f, 1f)] public float normalEnd = 0.75f;
+    [Tooltip("Agresif: mulai naik dari 0 di nilai ini.")]
+    [Range(0f, 1f)] public float agresifStart = 0.6f;
+    [Tooltip("Agresif: derajat 1 dari nilai ini sampai 1.")]
+    [Range(0f, 1f)] public float agresifFullFrom = 0.85f;
+
+    /// <summary>
+    /// The 27 base rules (used for Aktivitas Normal). Index = kecepatan * 9 + rasio * 3 + waktu,
+    /// each 0 = Lambat/Rendah/Baru, 1 = Sedang, 2 = Cepat/Tinggi/Lama.
+    /// </summary>
+    public static readonly ThreatLevel[] BaseRules27 = {
+        // Kecepatan Lambat (lost / still learning the maze): mild.        Waktu: Baru, Sedang, Lama
+        ThreatLevel.Rendah, ThreatLevel.Rendah, ThreatLevel.Sedang,             // Rasio Rendah  (R1-R3)
+        ThreatLevel.Rendah, ThreatLevel.Sedang, ThreatLevel.Sedang,             // Rasio Sedang  (R4-R6)
+        ThreatLevel.Sedang, ThreatLevel.Tinggi, ThreatLevel.SangatTinggi,       // Rasio Tinggi  (R7-R9)
+        // Kecepatan Sedang: no ambush unless walking backwards most of the time.
+        ThreatLevel.Rendah, ThreatLevel.Sedang, ThreatLevel.Sedang,             // R10-R12
+        ThreatLevel.Rendah, ThreatLevel.Sedang, ThreatLevel.Sedang,             // R13-R15
+        ThreatLevel.Sedang, ThreatLevel.Tinggi, ThreatLevel.SangatTinggi,       // R16-R18
+        // Kecepatan Cepat (knows the way): also forward-facing players get ambushed.
+        ThreatLevel.Rendah, ThreatLevel.Tinggi, ThreatLevel.SangatTinggi,       // R19-R21
+        ThreatLevel.Sedang, ThreatLevel.Tinggi, ThreatLevel.SangatTinggi,       // R22-R24
+        ThreatLevel.Sedang, ThreatLevel.SangatTinggi, ThreatLevel.SangatTinggi, // R25-R27
+    };
+
+    public const int RuleCount = 81;
+
+    /// <summary>
+    /// 81 rules from 27: Aktivitas Normal = the 27, Pasif = one level lower, Agresif = one level higher.
+    /// Index = aktivitas * 27 + kecepatan * 9 + rasio * 3 + waktu (= rule number - 1).
+    /// </summary>
+    public static ThreatLevel[] ExpandRules(ThreatLevel[] base27)
+    {
+        var all = new ThreatLevel[RuleCount];
+        for (int i = 0; i < 27; i++)
+        {
+            int v = (int)base27[i];
+            all[i] = (ThreatLevel)Mathf.Max(v - 1, 0);                                   // Pasif
+            all[27 + i] = base27[i];                                                      // Normal
+            all[54 + i] = (ThreatLevel)Mathf.Min(v + 1, (int)ThreatLevel.SangatTinggi);   // Agresif
+        }
+        return all;
+    }
+
+    public static readonly ThreatLevel[] DefaultRules = ExpandRules(BaseRules27);
+
+    [Tooltip("Basis 81 aturan (diedit lewat tabel di Inspector).")]
+    public ThreatLevel[] ruleTable = (ThreatLevel[])DefaultRules.Clone();
+
+    [Header("Metode Inferensi (tombol I untuk ganti saat main)")]
+    [Tooltip("Mamdani: centroid. Sugeno: konstanta per tingkat. Tsukamoto: sisi miring himpunan output.")]
+    public FuzzyMethod method = FuzzyMethod.Mamdani;
+
+    [Header("Konstanta Sugeno orde-0 (0-100)")]
+    [Tooltip("Default dikalibrasi agar hasil Sugeno semirip mungkin dengan Mamdani (tombol kalibrasi di bawah).")]
+    [Range(0f, 100f)] public float sugenoRendah = 15f;
+    [Range(0f, 100f)] public float sugenoSedang = 42f;
+    [Range(0f, 100f)] public float sugenoTinggi = 66f;
+    [Range(0f, 100f)] public float sugenoSangatTinggi = 87f;
+
+    [Header("Himpunan Output Tingkat Ancaman (0-100) - bisa digeser saat Play")]
+    [Tooltip("Rendah: derajat 1 dari 0 sampai nilai ini.")]
+    [Range(0f, 100f)] public float outRendahFullUntil = 15f;
+    [Tooltip("Rendah: derajat turun dan menjadi 0 di nilai ini.")]
+    [Range(0f, 100f)] public float outRendahZeroAt = 35f;
+    [Tooltip("Sedang (segitiga): mulai naik dari 0 di nilai ini.")]
+    [Range(0f, 100f)] public float outSedangStart = 20f;
+    [Tooltip("Sedang (segitiga): puncak, derajat 1.")]
+    [Range(0f, 100f)] public float outSedangPeak = 45f;
+    [Tooltip("Sedang (segitiga): kembali 0 di nilai ini.")]
+    [Range(0f, 100f)] public float outSedangEnd = 65f;
+    [Tooltip("Tinggi (segitiga): mulai naik dari 0 di nilai ini.")]
+    [Range(0f, 100f)] public float outTinggiStart = 50f;
+    [Tooltip("Tinggi (segitiga): puncak, derajat 1.")]
+    [Range(0f, 100f)] public float outTinggiPeak = 70f;
+    [Tooltip("Tinggi (segitiga): kembali 0 di nilai ini.")]
+    [Range(0f, 100f)] public float outTinggiEnd = 85f;
+    [Tooltip("Sangat Tinggi: mulai naik dari 0 di nilai ini.")]
+    [Range(0f, 100f)] public float outSangatTinggiStart = 75f;
+    [Tooltip("Sangat Tinggi: derajat 1 dari nilai ini sampai 100.")]
+    [Range(0f, 100f)] public float outSangatTinggiFullFrom = 90f;
 
     [Header("Evaluation")]
     [Tooltip("Seconds between fuzzy evaluations.")]
     public float evaluateInterval = 0.5f;
 
-    [Header("Output -> actions")]
-    [Range(0f, 100f)] public float cueThreshold = 40f;
-    [Range(0f, 100f)] public float ambushThreshold = 70f;
-    [Tooltip("Seconds between two cue sounds.")]
-    public float cueCooldown = 12f;
-    [Tooltip("Seconds between two ambush rolls while the threat is above the threshold.")]
-    public float ambushCheckInterval = 2f;
-    [Tooltip("Chance per roll = threat / 100 * this.")]
-    [Range(0f, 1f)] public float ambushChanceScale = 0.35f;
+    [Header("Pengaruh tiap tingkat ancaman (dicampur sesuai derajat keanggotaan)")]
+    [Tooltip("Urutan: Rendah, Sedang, Tinggi, Sangat Tinggi.")]
+    public ThreatEffect[] effects = DefaultEffects();
+
+    public static ThreatEffect[] DefaultEffects() => new[]
+    {
+        //               name            action node  interval maxRolls
+        new ThreatEffect("Rendah",          0f,   0f,  1f, 10),
+        new ThreatEffect("Sedang",          0f,  20f,  1f, 10),
+        new ThreatEffect("Tinggi",         60f,  40f,  1f, 10),
+        new ThreatEffect("Sangat Tinggi",  90f,  60f,  1f, 10),
+    };
+
+    [Tooltip("Detik antara suara cue dan monster muncul di titik spawn.")]
+    [Range(0f, 10f)] public float cueLeadTime = 2f;
     [Tooltip("Seconds after an ambush before another one can happen.")]
     public float ambushCooldown = 30f;
 
@@ -93,29 +284,59 @@ public class FuzzyDirector : MonoBehaviour
 
     // ---- runtime ----
     public float BackwardRatio { get; private set; }
+    /// <summary>Input 4: average activity (diam 0, jalan 0.5, lari 1) over the window.</summary>
+    public float Activity { get; private set; }
     public float TimeSinceThreat { get; private set; }
-    public float Progress { get; private set; }
-    /// <summary>Meters the player is ahead of the monster closest to the exit (negative = a monster is ahead).</summary>
-    public float Lead { get; private set; }
+    /// <summary>True while the timer waits for the first monster encounter (no actions then).</summary>
+    public bool WaitingForFirstEncounter { get; private set; }
+    /// <summary>Route length (m) shrinking per second over the window. Negative = moving away from the exit.</summary>
+    public float ProgressSpeed { get; private set; }
+    /// <summary>Current NavMesh route length (m) from the player to the exit, -1 if unknown.</summary>
+    public float RouteLength { get; private set; } = -1f;
     public float Threat { get; private set; }
+    /// <summary>Effect settings mixed for the current threat (see MixEffects).</summary>
+    public ThreatEffect Current { get; private set; } = new ThreatEffect("Campuran", 0f, 0f, 1f, 10);
 
     MamdaniSystem fis;
-    FuzzyVariable inRatio, inTime, inProgress, outThreat;
+    FuzzyVariable inRatio, inTime, inProgress, inActivity, outThreat;
     CharacterController playerController;
 
     bool[] samples;
+    float[] activitySamples;
+    int activityIndex, activityCount;
     int sampleIndex, sampleCount;
-    float sampleTimer, evalTimer, ambushTimer;
-    float lastCueTime = -999f, lastAmbushTime = -999f;
+    float sampleTimer, evalTimer, rollTimer;
+    readonly int[] ambushRollsUsed = new int[4]; // per output set, since the last encounter
+    float lastThreatStamp = -1f;
+    float lastAmbushTime = -999f;
+    // Action in progress: the cue is playing at pendingSpot, the monster appears there at pendingTime.
+    bool pending;
+    Vector3 pendingSpot;
+    float pendingTime;
     string lastAction = "-";
+
+    // Kecepatan Progres window: (play time, route length) samples.
+    readonly List<Vector2> routeSamples = new List<Vector2>();
+    float playTime;
 
     AudioSource cueSource;
     float cueStopTime;
 
     // ---------------- Setup ----------------
 
+    /// <summary>
+    /// Method chosen while playing (key I or Inspector). Static, so it survives a scene reload
+    /// (death / restart) but not closing the game or stopping Play Mode.
+    /// </summary>
+    static FuzzyMethod? chosenMethod;
+
+    // Also clears it when the Editor starts Play Mode without a domain reload.
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    static void ResetChosenMethod() => chosenMethod = null;
+
     void Awake()
     {
+        if (chosenMethod.HasValue) method = chosenMethod.Value;
         BuildFuzzySystem();
 
         if (player == null) player = FindFirstObjectByType<PlayerMovement>();
@@ -133,6 +354,7 @@ public class FuzzyDirector : MonoBehaviour
         if (monsters == null || monsters.Length == 0) monsters = FindObjectsByType<MonsterAI>(FindObjectsSortMode.None);
 
         samples = new bool[Mathf.Max(1, Mathf.RoundToInt(windowSeconds * samplesPerSecond))];
+        activitySamples = new float[Mathf.Max(1, Mathf.RoundToInt(activityWindowSeconds * samplesPerSecond))];
 
         GameObject go = new GameObject("Fuzzy Cue Sound");
         go.transform.SetParent(transform, false);
@@ -145,60 +367,264 @@ public class FuzzyDirector : MonoBehaviour
         cueSource.dopplerLevel = 0f;
     }
 
-    /// <summary>The whole fuzzy model: membership functions and the 27 rules.</summary>
+    /// <summary>The whole fuzzy model: membership functions and the 81 rules.</summary>
     void BuildFuzzySystem()
     {
+        // Shapes come from the Inspector sliders (see ApplyInspectorSets).
         inRatio = new FuzzyVariable("Rasio Belakang", 0f, 1f)
-            .Add(FuzzySet.Trapezoid("Rendah", 0f, 0f, 0.15f, 0.35f))
-            .Add(FuzzySet.Triangle("Sedang", 0.2f, 0.45f, 0.7f))
-            .Add(FuzzySet.Trapezoid("Tinggi", 0.55f, 0.75f, 1f, 1f));
+            .Add(FuzzySet.Trapezoid("Rendah", 0f, 0f, 0f, 0f))
+            .Add(FuzzySet.Triangle("Sedang", 0f, 0f, 0f))
+            .Add(FuzzySet.Trapezoid("Tinggi", 0f, 0f, 1f, 1f));
 
-        inTime = new FuzzyVariable("Waktu Sejak Ancaman", 0f, 120f)
-            .Add(FuzzySet.Trapezoid("Baru", 0f, 0f, 10f, 25f))
-            .Add(FuzzySet.Triangle("Sedang", 15f, 35f, 55f))
-            .Add(FuzzySet.Trapezoid("Lama", 45f, 70f, 120f, 120f));
+        // Shapes come from the Inspector sliders (see ApplyInspectorSets).
+        inTime = new FuzzyVariable("Waktu Sejak Ancaman", 0f, TimeMax)
+            .Add(FuzzySet.Trapezoid("Baru", 0f, 0f, 0f, 0f))
+            .Add(FuzzySet.Triangle("Sedang", 0f, 0f, 0f))
+            .Add(FuzzySet.Trapezoid("Lama", 0f, 0f, TimeMax, TimeMax));
 
-        inProgress = new FuzzyVariable("Progres", 0f, 1f)
-            .Add(FuzzySet.Trapezoid("Rendah", 0f, 0f, 0.1f, 0.3f))
-            .Add(FuzzySet.Triangle("Sedang", 0.15f, 0.4f, 0.65f))
-            .Add(FuzzySet.Trapezoid("Tinggi", 0.5f, 0.75f, 1f, 1f));
+        // m/s. Shapes come from the Inspector sliders (see ApplyInspectorSets).
+        inProgress = new FuzzyVariable("Kecepatan Progres", 0f, SpeedMax)
+            .Add(FuzzySet.Trapezoid("Lambat", 0f, 0f, 0f, 0f))
+            .Add(FuzzySet.Triangle("Sedang", 0f, 0f, 0f))
+            .Add(FuzzySet.Trapezoid("Cepat", 0f, 0f, SpeedMax, SpeedMax));
 
+        // Shapes come from the Inspector sliders (see ApplyInspectorSets).
+        inActivity = new FuzzyVariable("Aktivitas Gerak", 0f, 1f)
+            .Add(FuzzySet.Trapezoid("Pasif", 0f, 0f, 0f, 0f))
+            .Add(FuzzySet.Triangle("Normal", 0f, 0f, 0f))
+            .Add(FuzzySet.Trapezoid("Agresif", 0f, 0f, 1f, 1f));
+
+        // Shapes come from the Inspector sliders (see ApplyInspectorSets).
         outThreat = new FuzzyVariable("Tingkat Ancaman", 0f, 100f)
-            .Add(FuzzySet.Trapezoid("Rendah", 0f, 0f, 15f, 35f))
-            .Add(FuzzySet.Triangle("Sedang", 20f, 45f, 65f))
-            .Add(FuzzySet.Triangle("Tinggi", 50f, 70f, 85f))
-            .Add(FuzzySet.Trapezoid("Sangat Tinggi", 75f, 90f, 100f, 100f));
+            .Add(FuzzySet.Trapezoid("Rendah", 0f, 0f, 0f, 0f))
+            .Add(FuzzySet.Triangle("Sedang", 0f, 0f, 0f))
+            .Add(FuzzySet.Triangle("Tinggi", 0f, 0f, 0f))
+            .Add(FuzzySet.Trapezoid("Sangat Tinggi", 0f, 0f, 100f, 100f));
+        ApplyInspectorSets();
 
-        fis = new MamdaniSystem(outThreat, inRatio, inTime, inProgress);
+        fis = new MamdaniSystem(outThreat, inRatio, inTime, inProgress, inActivity);
 
-        // table[progres][rasio][waktu]. Columns: Waktu Baru, Sedang, Lama.
-        string[][,] table = {
-            // Progres Rendah (a monster is still ahead): the original 9 rules.
-            new string[,] {
-                /* Rasio Rendah */ { "Rendah", "Rendah", "Sedang" },
-                /* Rasio Sedang */ { "Rendah", "Sedang", "Tinggi" },
-                /* Rasio Tinggi */ { "Sedang", "Tinggi", "Sangat Tinggi" },
-            },
-            // Progres Sedang (just got past both monsters).
-            new string[,] {
-                /* Rasio Rendah */ { "Rendah", "Sedang", "Tinggi" },
-                /* Rasio Sedang */ { "Rendah", "Sedang", "Tinggi" },
-                /* Rasio Tinggi */ { "Sedang", "Tinggi", "Sangat Tinggi" },
-            },
-            // Progres Tinggi (well ahead of both monsters): also forward-facing players get ambushed.
-            new string[,] {
-                /* Rasio Rendah */ { "Rendah", "Tinggi", "Sangat Tinggi" },
-                /* Rasio Sedang */ { "Sedang", "Tinggi", "Sangat Tinggi" },
-                /* Rasio Tinggi */ { "Sedang", "Sangat Tinggi", "Sangat Tinggi" },
-            },
-        };
+        BuildRules();
+        ApplyMethod();
+    }
+
+    /// <summary>Passes the chosen method and the Sugeno constants to the inference system.</summary>
+    void ApplyMethod()
+    {
+        if (fis == null) return;
+        fis.method = method;
+        fis.sugenoConstants = new[] { sugenoRendah, sugenoSedang, sugenoTinggi, sugenoSangatTinggi };
+    }
+
+    /// <summary>
+    /// Sets the 4 Sugeno constants so that Sugeno gives results as close as possible to Mamdani
+    /// (least squares) with the current sets and rules. Inputs are sampled on a 9x9x9x9 grid from
+    /// each input's minimum to the point where its highest set becomes full (beyond that nothing changes).
+    /// Returns the RMS difference to Mamdani, and the mean difference of the resulting ambush chance (%-points).
+    /// </summary>
+    public (float rms, float ambushChanceDiff) FitSugenoToMamdani()
+    {
+        if (fis == null) BuildFuzzySystem();
+        ApplyInspectorSets();
+        BuildRules();
+        FuzzyMethod keep = fis.method;
+
+        FuzzyVariable[] ins = fis.inputs;
+        const int n = 9;
+        var xtx = new double[4, 4];
+        var xty = new double[4];
+        var rows = new List<(float[] row, float y)>();
+        float[] x = new float[ins.Length];
+        int total = 1;
+        for (int i = 0; i < ins.Length; i++) total *= n;
+        for (int idx = 0; idx < total; idx++)
+        {
+            int rest = idx;
+            for (int i = 0; i < ins.Length; i++)
+            {
+                FuzzySet top = ins[i].sets[ins[i].sets.Count - 1];
+                x[i] = Mathf.Lerp(ins[i].min, top.b, (rest % n) / (float)(n - 1));
+                rest /= n;
+            }
+            fis.ComputeStrengths(x);
+            float y = fis.Centroid();
+            float[] row = new float[4];
+            float sum = 0f;
+            foreach (FuzzyRule r in fis.rules)
+            {
+                if (r.strength <= 0f) continue;
+                row[outThreat.sets.IndexOf(r.consequent)] += r.strength;
+                sum += r.strength;
+            }
+            if (sum <= 0f) continue;
+            for (int a = 0; a < 4; a++) row[a] /= sum;
+            rows.Add((row, y));
+            for (int a = 0; a < 4; a++)
+            {
+                xty[a] += row[a] * y;
+                for (int b = 0; b < 4; b++) xtx[a, b] += row[a] * row[b];
+            }
+        }
+
+        // Small pull towards the current values, so a level no rule uses keeps its value.
+        float[] current = { sugenoRendah, sugenoSedang, sugenoTinggi, sugenoSangatTinggi };
+        for (int a = 0; a < 4; a++) { xtx[a, a] += 1e-6; xty[a] += 1e-6 * current[a]; }
+        double[] c = Solve4(xtx, xty);
+
+        sugenoRendah = Mathf.Clamp(Mathf.Round((float)c[0]), 0f, 100f);
+        sugenoSedang = Mathf.Clamp(Mathf.Round((float)c[1]), 0f, 100f);
+        sugenoTinggi = Mathf.Clamp(Mathf.Round((float)c[2]), 0f, 100f);
+        sugenoSangatTinggi = Mathf.Clamp(Mathf.Round((float)c[3]), 0f, 100f);
+        float[] k = { sugenoRendah, sugenoSedang, sugenoTinggi, sugenoSangatTinggi };
+
+        double se = 0; float ambushDiff = 0f;
+        foreach (var (row, y) in rows)
+        {
+            float pred = row[0] * k[0] + row[1] * k[1] + row[2] * k[2] + row[3] * k[3];
+            se += (pred - y) * (pred - y);
+            ambushDiff += Mathf.Abs(MixEffects(pred).actionChance - MixEffects(y).actionChance);
+        }
+        fis.method = keep;
+        ApplyMethod();
+        return rows.Count > 0 ? ((float)System.Math.Sqrt(se / rows.Count), ambushDiff / rows.Count) : (0f, 0f);
+    }
+
+    /// <summary>Solves a 4x4 linear system with Gaussian elimination (partial pivoting).</summary>
+    static double[] Solve4(double[,] m, double[] v)
+    {
+        const int n = 4;
+        var a = (double[,])m.Clone();
+        var b = (double[])v.Clone();
+        for (int col = 0; col < n; col++)
+        {
+            int piv = col;
+            for (int r = col + 1; r < n; r++) if (System.Math.Abs(a[r, col]) > System.Math.Abs(a[piv, col])) piv = r;
+            for (int k = 0; k < n; k++) { double t = a[col, k]; a[col, k] = a[piv, k]; a[piv, k] = t; }
+            { double t = b[col]; b[col] = b[piv]; b[piv] = t; }
+            for (int r = col + 1; r < n; r++)
+            {
+                double f = a[r, col] / a[col, col];
+                for (int k = col; k < n; k++) a[r, k] -= f * a[col, k];
+                b[r] -= f * b[col];
+            }
+        }
+        var x = new double[n];
+        for (int r = n - 1; r >= 0; r--)
+        {
+            double s = b[r];
+            for (int k = r + 1; k < n; k++) s -= a[r, k] * x[k];
+            x[r] = s / a[r, r];
+        }
+        return x;
+    }
+
+    public static string ThreatLevelName(ThreatLevel l) => l == ThreatLevel.SangatTinggi ? "Sangat Tinggi" : l.ToString();
+
+    /// <summary>
+    /// Makes sure ruleTable has 81 entries. An old 27-rule table (saved before Aktivitas Gerak existed)
+    /// is kept as the Normal block and expanded; anything else falls back to the defaults.
+    /// </summary>
+    public static ThreatLevel[] FixRuleTable(ThreatLevel[] table)
+    {
+        if (table != null && table.Length == RuleCount) return table;
+        if (table != null && table.Length == 27) return ExpandRules(table);
+        return (ThreatLevel[])DefaultRules.Clone();
+    }
+
+    /// <summary>(Re)creates the 81 rules from ruleTable. Called at start and when the table changes in the Inspector.</summary>
+    void BuildRules()
+    {
+        ruleTable = FixRuleTable(ruleTable);
         string[] lmh = { "Rendah", "Sedang", "Tinggi" };
+        string[] speedSets = { "Lambat", "Sedang", "Cepat" };
         string[] timeSets = { "Baru", "Sedang", "Lama" };
-        for (int p = 0; p < 3; p++)
-            for (int r = 0; r < 3; r++)
-                for (int t = 0; t < 3; t++)
-                    fis.AddRule(new FuzzyRule(outThreat.Get(table[p][r, t]),
-                        inRatio.Get(lmh[r]), inTime.Get(timeSets[t]), inProgress.Get(lmh[p])));
+        string[] activitySets = { "Pasif", "Normal", "Agresif" };
+        fis.rules.Clear();
+        for (int a = 0; a < 3; a++)
+            for (int p = 0; p < 3; p++)
+                for (int r = 0; r < 3; r++)
+                    for (int t = 0; t < 3; t++)
+                        fis.AddRule(new FuzzyRule(outThreat.Get(ThreatLevelName(ruleTable[a * 27 + p * 9 + r * 3 + t])),
+                            inRatio.Get(lmh[r]), inTime.Get(timeSets[t]), inProgress.Get(speedSets[p]), inActivity.Get(activitySets[a])));
+    }
+
+    /// <summary>Keeps the slider values in order (each point not left of the previous one).</summary>
+    void OrderSliders()
+    {
+        outRendahZeroAt = Mathf.Max(outRendahZeroAt, outRendahFullUntil);
+        outSedangPeak = Mathf.Max(outSedangPeak, outSedangStart);
+        outSedangEnd = Mathf.Max(outSedangEnd, outSedangPeak);
+        outTinggiPeak = Mathf.Max(outTinggiPeak, outTinggiStart);
+        outTinggiEnd = Mathf.Max(outTinggiEnd, outTinggiPeak);
+        outSangatTinggiFullFrom = Mathf.Max(outSangatTinggiFullFrom, outSangatTinggiStart);
+
+        rendahZeroAt = Mathf.Max(rendahZeroAt, rendahFullUntil);
+        rasioSedangPeak = Mathf.Max(rasioSedangPeak, rasioSedangStart);
+        rasioSedangEnd = Mathf.Max(rasioSedangEnd, rasioSedangPeak);
+        tinggiFullFrom = Mathf.Max(tinggiFullFrom, tinggiStart);
+
+        baruZeroAt = Mathf.Max(baruZeroAt, baruFullUntil);
+        waktuSedangPeak = Mathf.Max(waktuSedangPeak, waktuSedangStart);
+        waktuSedangEnd = Mathf.Max(waktuSedangEnd, waktuSedangPeak);
+        lamaFullFrom = Mathf.Max(lamaFullFrom, lamaStart);
+
+        pasifZeroAt = Mathf.Max(pasifZeroAt, pasifFullUntil);
+        normalPeak = Mathf.Max(normalPeak, normalStart);
+        normalEnd = Mathf.Max(normalEnd, normalPeak);
+        agresifFullFrom = Mathf.Max(agresifFullFrom, agresifStart);
+
+        lambatZeroAt = Mathf.Max(lambatZeroAt, lambatFullUntil);
+        sedangPeak = Mathf.Max(sedangPeak, sedangStart);
+        sedangEnd = Mathf.Max(sedangEnd, sedangPeak);
+        cepatFullFrom = Mathf.Max(cepatFullFrom, cepatStart);
+    }
+
+    /// <summary>Copies the slider values into all input and output sets. The rules use the same set objects.</summary>
+    void ApplyInspectorSets()
+    {
+        OrderSliders();
+        FuzzySet oR = outThreat.Get("Rendah"), oS = outThreat.Get("Sedang"), oT = outThreat.Get("Tinggi"), oST = outThreat.Get("Sangat Tinggi");
+        oR.a = 0f; oR.b = 0f; oR.c = outRendahFullUntil; oR.d = outRendahZeroAt;
+        oS.a = outSedangStart; oS.b = outSedangPeak; oS.c = outSedangPeak; oS.d = outSedangEnd;
+        oT.a = outTinggiStart; oT.b = outTinggiPeak; oT.c = outTinggiPeak; oT.d = outTinggiEnd;
+        oST.a = outSangatTinggiStart; oST.b = outSangatTinggiFullFrom; oST.c = 100f; oST.d = 100f;
+
+        FuzzySet rendah = inRatio.Get("Rendah"), rSedang = inRatio.Get("Sedang"), tinggi = inRatio.Get("Tinggi");
+        rendah.a = 0f; rendah.b = 0f; rendah.c = rendahFullUntil; rendah.d = rendahZeroAt;
+        rSedang.a = rasioSedangStart; rSedang.b = rasioSedangPeak; rSedang.c = rasioSedangPeak; rSedang.d = rasioSedangEnd;
+        tinggi.a = tinggiStart; tinggi.b = tinggiFullFrom; tinggi.c = 1f; tinggi.d = 1f;
+
+        FuzzySet baru = inTime.Get("Baru"), wSedang = inTime.Get("Sedang"), lama = inTime.Get("Lama");
+        baru.a = 0f; baru.b = 0f; baru.c = baruFullUntil; baru.d = baruZeroAt;
+        wSedang.a = waktuSedangStart; wSedang.b = waktuSedangPeak; wSedang.c = waktuSedangPeak; wSedang.d = waktuSedangEnd;
+        lama.a = lamaStart; lama.b = lamaFullFrom; lama.c = TimeMax; lama.d = TimeMax;
+
+        FuzzySet lambat = inProgress.Get("Lambat"), sedang = inProgress.Get("Sedang"), cepat = inProgress.Get("Cepat");
+        lambat.a = 0f; lambat.b = 0f; lambat.c = lambatFullUntil; lambat.d = lambatZeroAt;
+        sedang.a = sedangStart; sedang.b = sedangPeak; sedang.c = sedangPeak; sedang.d = sedangEnd;
+        cepat.a = cepatStart; cepat.b = cepatFullFrom; cepat.c = SpeedMax; cepat.d = SpeedMax;
+
+        FuzzySet pasif = inActivity.Get("Pasif"), normal = inActivity.Get("Normal"), agresif = inActivity.Get("Agresif");
+        pasif.a = 0f; pasif.b = 0f; pasif.c = pasifFullUntil; pasif.d = pasifZeroAt;
+        normal.a = normalStart; normal.b = normalPeak; normal.c = normalPeak; normal.d = normalEnd;
+        agresif.a = agresifStart; agresif.b = agresifFullFrom; agresif.c = 1f; agresif.d = 1f;
+    }
+
+    // Inspector change (also in Play mode): apply right away.
+    void OnValidate()
+    {
+        // Changed in the Inspector during Play: keep it after a restart too.
+        if (Application.isPlaying && fis != null) chosenMethod = method;
+
+        // Always exactly one effect entry per output set, named after it.
+        if (effects == null || effects.Length != 4) effects = DefaultEffects();
+        string[] names = { "Rendah", "Sedang", "Tinggi", "Sangat Tinggi" };
+        for (int k = 0; k < 4; k++) if (effects[k] != null) effects[k].name = names[k];
+
+        OrderSliders();
+        if (outThreat != null) ApplyInspectorSets();
+        if (fis != null) BuildRules();
+        ApplyMethod();
     }
 
     // ---------------- Loop ----------------
@@ -210,12 +636,21 @@ public class FuzzyDirector : MonoBehaviour
     void Update()
     {
         Keyboard kb = Keyboard.current;
-        if (kb != null && kb.f3Key.wasPressedThisFrame) showOverlay = !showOverlay;
+        if (kb != null && kb.oKey.wasPressedThisFrame) showOverlay = !showOverlay;
+        if (kb != null && kb.iKey.wasPressedThisFrame)
+        {
+            method = (FuzzyMethod)(((int)method + 1) % 3);
+            chosenMethod = method;
+            ApplyMethod();
+            Log($"Metode inferensi: {method}");
+        }
 
         if (cueSource.isPlaying && Time.time >= cueStopTime) cueSource.Stop();
+        if (pending && Time.time >= pendingTime) FinishAction();
 
         if (player == null || !GameIsRunning) return;
 
+        playTime += Time.deltaTime;
         SampleBackward();
 
         evalTimer -= Time.deltaTime;
@@ -223,11 +658,11 @@ public class FuzzyDirector : MonoBehaviour
         {
             evalTimer = evaluateInterval;
             Evaluate();
-            Act();
+            if (!WaitingForFirstEncounter) Act();
         }
     }
 
-    /// <summary>Input 1: fills the sliding window with "was walking backwards" samples.</summary>
+    /// <summary>Inputs 1 and 4: fills the sliding windows with "walking backwards" and activity samples.</summary>
     void SampleBackward()
     {
         sampleTimer -= Time.deltaTime;
@@ -242,6 +677,15 @@ public class FuzzyDirector : MonoBehaviour
         look.y = 0f;
         if (v.magnitude > minMoveSpeed && look.sqrMagnitude > 0.001f)
             backward = Vector3.Dot(look.normalized, v.normalized) < backwardDot;
+
+        // Input 4: diam 0, jalan 0.5, lari 1 (based on actual movement, so pushing into a wall counts as diam).
+        float activity = v.magnitude <= minMoveSpeed ? 0f : (player.IsRunning ? 1f : 0.5f);
+        activitySamples[activityIndex] = activity;
+        activityIndex = (activityIndex + 1) % activitySamples.Length;
+        if (activityCount < activitySamples.Length) activityCount++;
+        float sum = 0f;
+        for (int i = 0; i < activityCount; i++) sum += activitySamples[i];
+        Activity = activityCount > 0 ? sum / activityCount : 0.5f;
 
         samples[sampleIndex] = backward;
         sampleIndex = (sampleIndex + 1) % samples.Length;
@@ -258,34 +702,45 @@ public class FuzzyDirector : MonoBehaviour
         float last = 0f;
         foreach (MonsterAI m in monsters)
             if (m != null) last = Mathf.Max(last, m.LastSawPlayerTime);
-        TimeSinceThreat = Time.time - last;
+        bool met = false;
+        foreach (MonsterAI m in monsters)
+            if (m != null && m.HasSeenPlayer) { met = true; break; }
+        WaitingForFirstEncounter = startTimerOnFirstEncounter && !met;
+        TimeSinceThreat = WaitingForFirstEncounter ? 0f : Time.time - last;
+        // A new encounter (or ambush) gives a fresh set of ambush rolls.
+        if (last != lastThreatStamp) { lastThreatStamp = last; System.Array.Clear(ambushRollsUsed, 0, 4); }
 
-        // Input 3: how far the player is ahead of every monster on the way to the exit.
+        // Input 3: how fast the route to the exit is getting shorter.
         LastRouteProblem = "";
-        Lead = ComputeLead();
-        Progress = Mathf.Clamp01(Lead / Mathf.Max(0.01f, progressFullLead));
+        UpdateProgressSpeed();
 
-        Threat = fis.Evaluate(BackwardRatio, TimeSinceThreat, Progress);
+        Threat = fis.Evaluate(BackwardRatio, TimeSinceThreat, Mathf.Clamp(ProgressSpeed, 0f, SpeedMax), Activity);
+        Current = MixEffects(Threat);
+
+        // Patrol: chance to head for the waypoint closest to the player (none before the first encounter).
+        float node = WaitingForFirstEncounter ? 0f : Current.nearNodeChance / 100f;
+        foreach (MonsterAI m in monsters)
+            if (m != null) m.NearPlayerNodeChance = node;
     }
 
     /// <summary>
-    /// min over monsters of (monster route length to exit - player route length to exit).
-    /// Positive = the player is closer to the exit than every monster (both monsters are behind).
-    /// Monsters whose route can't be computed are skipped. No route at all = -1 (counts as not past).
+    /// Kecepatan Progres = (route length at the start of the window - route length now) / elapsed time.
+    /// Uses play time only (pause / reading / jumpscare don't count). If the route can't be computed
+    /// this time, the previous value is kept. Less than 2 s of data = 0 (start of the game).
     /// </summary>
-    float ComputeLead()
+    void UpdateProgressSpeed()
     {
-        float playerLen = RouteLengthToExit(player.transform.position);
-        if (playerLen < 0f) return -1f;
-        float lead = float.MaxValue;
-        foreach (MonsterAI m in monsters)
-        {
-            if (m == null) continue;
-            float len = RouteLengthToExit(m.transform.position);
-            if (len < 0f) continue;
-            lead = Mathf.Min(lead, len - playerLen);
-        }
-        return lead == float.MaxValue ? -1f : lead;
+        RouteLength = RouteLengthToExit(player.transform.position);
+        if (RouteLength < 0f) return;
+
+        routeSamples.Add(new Vector2(playTime, RouteLength));
+        // Keep one sample at or before the window start, so the window is always full length.
+        while (routeSamples.Count > 2 && routeSamples[1].x <= playTime - progressWindowSeconds)
+            routeSamples.RemoveAt(0);
+
+        Vector2 oldest = routeSamples[0];
+        float dt = playTime - oldest.x;
+        ProgressSpeed = dt >= 2f ? (oldest.y - RouteLength) / dt : 0f;
     }
 
     NavMeshPath routePath;
@@ -301,7 +756,7 @@ public class FuzzyDirector : MonoBehaviour
         return PathLength(routePath.corners);
     }
 
-    /// <summary>Why the last route to the exit failed (shown in the F3 overlay). Empty = OK.</summary>
+    /// <summary>Why the last route to the exit failed (shown in the debug overlay). Empty = OK.</summary>
     public string LastRouteProblem { get; private set; } = "";
 
     /// <summary>
@@ -343,70 +798,143 @@ public class FuzzyDirector : MonoBehaviour
         return false;
     }
 
-    void Act()
+    /// <summary>Output set (0 = Rendah .. 3 = Sangat Tinggi) the threat belongs to most.</summary>
+    public int DominantLevel(float threat)
     {
-        if (Threat >= ambushThreshold)
+        int best = 0; float bestMu = -1f;
+        for (int k = 0; k < 4; k++)
         {
-            if (Time.time - lastAmbushTime < ambushCooldown) return;
-            ambushTimer -= evaluateInterval;
-            if (ambushTimer > 0f) return;
-            ambushTimer = ambushCheckInterval;
-
-            float chance = Threat / 100f * ambushChanceScale;
-            if (Random.value < chance) TryAmbush();
-            return;
+            float mu = outThreat != null ? outThreat.sets[k].Membership(threat) : 0f;
+            if (mu > bestMu) { bestMu = mu; best = k; }
         }
-
-        ambushTimer = 0f; // next time the threat gets high, roll right away
-        if (Threat >= cueThreshold && Time.time - lastCueTime >= cueCooldown) TryCue();
+        return best;
     }
 
-    // ---------------- Actions ----------------
+    /// <summary>
+    /// The effect settings for a crisp threat: average of the per-set settings, weighted by how much the
+    /// threat belongs to each output set. Falls back to the first set (Rendah) if it belongs to none.
+    /// </summary>
+    public ThreatEffect MixEffects(float threat)
+    {
+        if (effects == null || effects.Length != 4) effects = DefaultEffects();
+        float w, sum = 0f, action = 0f, node = 0f, interval = 0f;
+        for (int k = 0; k < 4; k++)
+        {
+            w = outThreat != null ? outThreat.sets[k].Membership(threat) : (k == 0 ? 1f : 0f);
+            if (w <= 0f) continue;
+            sum += w;
+            action += w * effects[k].actionChance;
+            node += w * effects[k].nearNodeChance;
+            interval += w * effects[k].rollInterval;
+        }
+        if (sum <= 0f)
+        {
+            ThreatEffect e = effects[0];
+            return new ThreatEffect("Campuran", e.actionChance, e.nearNodeChance, e.rollInterval, e.maxAmbushRolls);
+        }
+        int dominant = DominantLevel(threat);
+        return new ThreatEffect("Campuran", action / sum, node / sum, interval / sum, effects[dominant].maxAmbushRolls);
+    }
 
-    void TryAmbush()
+    /// <summary>
+    /// Every Current.rollInterval seconds, roll once with Current.actionChance (if no action is in progress,
+    /// the ambush cooldown is over and the dominant output set still has rolls left since the last encounter).
+    /// Each set has its own roll budget, so rolls at a low threat don't use up the rolls of a higher one.
+    /// A successful roll starts an action: cue first, ambush cueLeadTime seconds later (see StartAction).
+    /// </summary>
+    void Act()
+    {
+        if (pending) return;
+        ThreatEffect e = Current;
+        rollTimer -= evaluateInterval;
+        if (rollTimer > 0f) return;
+        rollTimer = e.rollInterval;
+
+        int level = DominantLevel(Threat);
+        if (e.actionChance <= 0f || ambushRollsUsed[level] >= effects[level].maxAmbushRolls
+            || Time.time - lastAmbushTime < ambushCooldown) return;
+
+        ambushRollsUsed[level]++;
+        if (Random.value * 100f < e.actionChance) StartAction();
+    }
+
+    // ---------------- Actions (cue + ambush, always together) ----------------
+
+    /// <summary>
+    /// Picks a hidden spawn spot ahead of the player for a free monster, plays the cue sound there and
+    /// schedules the ambush at the same spot cueLeadTime seconds later. Nothing happens (no cue either)
+    /// if there is no free monster or no valid spot, so a cue always means an ambush follows.
+    /// </summary>
+    void StartAction()
     {
         MonsterAI monster = PickAmbushMonster();
-        if (monster == null) { Log("Ambush skipped: no free monster (all lit or chasing)."); return; }
+        if (monster == null) { Log("Action skipped: no free monster (all lit or chasing)."); return; }
 
         List<Vector3> spots = RouteCandidates(true, out string why);
-        if (spots.Count == 0) { Log("Ambush skipped: " + why + "."); return; }
+        if (spots.Count == 0) { Log("Action skipped: " + why + "."); return; }
         Shuffle(spots);
         foreach (Vector3 p in spots)
         {
             if (!IsValidSpawn(p, monster)) continue;
-            if (monster.Ambush(p))
-            {
-                lastAmbushTime = Time.time;
-                lastAction = $"AMBUSH: {monster.name} @ {Time.time:0}s";
-                Log($"Ambush: {monster.name} moved ahead of the player (threat {Threat:0}, ratio {BackwardRatio:0.00}, time {TimeSinceThreat:0}s).");
-                return;
-            }
+            PlayCue(p);
+            pending = true;
+            pendingSpot = p;
+            pendingTime = Time.time + cueLeadTime;
+            lastAction = $"CUE @ {Time.time:0}s, ambush dalam {cueLeadTime:0.0}s";
+            Log($"Cue: monster sound at the spawn spot, ambush in {cueLeadTime:0.0}s (threat {Threat:0}, ratio {BackwardRatio:0.00}, time {TimeSinceThreat:0}s).");
+            if (cueLeadTime <= 0f) FinishAction();
+            return;
         }
-        Log("Ambush skipped: no hidden spot on the route to the exit.");
+        Log("Action skipped: no hidden spot on the route to the exit.");
     }
 
-    void TryCue()
+    /// <summary>
+    /// The ambush part of an action. Uses the cue spot if it is still hidden from the player, otherwise the
+    /// valid spot closest to it. The monster is picked again (the first one may have been lit meanwhile).
+    /// </summary>
+    void FinishAction()
     {
-        lastCueTime = Time.time; // also on failure, so it doesn't retry every evaluation
+        pending = false;
+        MonsterAI monster = PickAmbushMonster();
+        if (monster == null) { Log("Ambush after cue failed: no free monster (all lit or chasing)."); lastAction = "CUE tanpa ambush (monster tidak bebas)"; return; }
+
+        Vector3 spot = pendingSpot;
+        if (!IsValidSpawn(spot, monster))
+        {
+            List<Vector3> spots = RouteCandidates(false, out _);
+            spots.Sort((a, b) => (a - pendingSpot).sqrMagnitude.CompareTo((b - pendingSpot).sqrMagnitude));
+            bool found = false;
+            foreach (Vector3 p in spots)
+                if (IsValidSpawn(p, monster)) { spot = p; found = true; break; }
+            if (!found) { Log("Ambush after cue failed: the spot is visible now and no other hidden spot."); lastAction = "CUE tanpa ambush (titik terlihat)"; return; }
+        }
+
+        if (monster.Ambush(spot))
+        {
+            lastAmbushTime = Time.time;
+            lastAction = $"CUE + AMBUSH: {monster.name} @ {Time.time:0}s";
+            Log($"Ambush: {monster.name} appeared at the cue spot (threat {Threat:0}).");
+        }
+        else Log("Ambush after cue failed: could not place the monster on the NavMesh.");
+    }
+
+    void PlayCue(Vector3 spot)
+    {
         AudioClip clip = null;
         foreach (MonsterAI m in monsters)
         {
             MonsterAudio a = m != null ? m.GetComponent<MonsterAudio>() : null;
             if (a != null && a.nearLoop != null) { clip = a.nearLoop; break; }
         }
-        if (clip == null) { Log("Cue skipped: no MonsterAudio.nearLoop clip found."); return; }
+        if (clip == null) { Log("Cue sound missing: no MonsterAudio.nearLoop clip found."); return; }
 
-        List<Vector3> spots = RouteCandidates(false, out string why);
-        if (spots.Count == 0) { Log("Cue skipped: " + why + "."); return; }
-
-        cueSource.transform.position = spots[Random.Range(0, spots.Count)] + Vector3.up * 1.6f;
+        float duration = Mathf.Max(cueDuration, cueLeadTime);
+        cueSource.transform.position = spot + Vector3.up * 1.6f;
         cueSource.clip = clip;
         cueSource.volume = cueVolume;
-        cueSource.time = Random.Range(0f, Mathf.Max(0f, clip.length - cueDuration));
+        cueSource.time = Random.Range(0f, Mathf.Max(0f, clip.length - duration));
         cueSource.Play();
-        cueStopTime = Time.time + cueDuration;
-        lastAction = $"CUE sound @ {Time.time:0}s";
-        Log($"Cue: monster sound ahead of the player (threat {Threat:0}).");
+        cueStopTime = Time.time + duration;
     }
 
     /// <summary>The monster furthest from the player that is not lit (frozen) and not chasing.</summary>
@@ -522,7 +1050,7 @@ public class FuzzyDirector : MonoBehaviour
         if (logToConsole) Debug.Log("[Fuzzy] " + msg);
     }
 
-    // ---------------- Debug overlay (F3) ----------------
+    // ---------------- Debug overlay (O) ----------------
 
     GUIStyle style;
     float overlayHeight = 520f;
@@ -539,22 +1067,26 @@ public class FuzzyDirector : MonoBehaviour
         GUI.Box(new Rect(x - 6f, y - 4f, w + 12f, overlayHeight), GUIContent.none);
         float top = y;
 
-        Line(ref x, ref y, $"<b>FUZZY DIRECTOR</b>  (F3)");
+        Line(ref x, ref y, $"<b>FUZZY DIRECTOR</b>  (O)   Metode: <b><color=#66ddff>{method}</color></b>  (I = ganti)");
         Line(ref x, ref y, $"Rasio Belakang: <b>{BackwardRatio:0.00}</b>   " + Memberships(inRatio, BackwardRatio));
         Line(ref x, ref y, $"Waktu Sejak Ancaman: <b>{TimeSinceThreat:0.0}s</b>   " + Memberships(inTime, TimeSinceThreat));
-        Line(ref x, ref y, $"Progres: <b>{Progress:0.00}</b> (unggul {Lead:0.0} m)   " + Memberships(inProgress, Progress));
+        if (WaitingForFirstEncounter) Line(ref x, ref y, "<color=#ffcc66>Menunggu pertemuan pertama dengan monster (tidak ada aksi)</color>");
+        Line(ref x, ref y, $"Kecepatan Progres: <b>{ProgressSpeed:0.00} m/s</b> (rute {RouteLength:0} m)   " + Memberships(inProgress, Mathf.Clamp(ProgressSpeed, 0f, SpeedMax)));
+        Line(ref x, ref y, $"Aktivitas Gerak: <b>{Activity:0.00}</b>   " + Memberships(inActivity, Activity));
         if (!string.IsNullOrEmpty(LastRouteProblem)) Line(ref x, ref y, $"<color=#ff7777>Rute: {LastRouteProblem}</color>");
         y += 4f;
 
-        Line(ref x, ref y, "<b>Aturan aktif</b>");
-        foreach (FuzzyRule r in fis.rules)
+        Line(ref x, ref y, "<b>Aturan aktif</b>  (Rasio, Waktu, Kecepatan, Aktivitas)");
+        for (int i = 0; i < fis.rules.Count; i++)
         {
+            FuzzyRule r = fis.rules[i];
             if (r.strength <= 0f) continue;
-            Line(ref x, ref y, $"  {r.strength:0.00}  IF Rasio {r.antecedents[0].name} AND Waktu {r.antecedents[1].name} AND Progres {r.antecedents[2].name} THEN {r.consequent.name}");
+            string z = method == FuzzyMethod.Mamdani ? "" : $"  z={r.crispOutput:0}";
+            Line(ref x, ref y, $"  R{i + 1}  {r.strength:0.00}  {r.antecedents[0].name}, {r.antecedents[1].name}, {r.antecedents[2].name}, {r.antecedents[3].name}  =>  {r.consequent.name}{z}");
         }
         y += 4f;
 
-        // Aggregated output shape + centroid.
+        // Mamdani: aggregated output shape + centroid. Sugeno / Tsukamoto: one bar per rule at its z, height = strength.
         Line(ref x, ref y, $"<b>Tingkat Ancaman: {Threat:0.0}</b>   " + Memberships(outThreat, Threat));
         Rect graph = new Rect(x, y, w, 70f);
         GUI.color = new Color(0f, 0f, 0f, 0.6f);
@@ -570,19 +1102,27 @@ public class FuzzyDirector : MonoBehaviour
                 GUI.DrawTexture(new Rect(graph.x + i * colW, graph.yMax - hgt, Mathf.Max(1f, colW), hgt), white);
             }
         }
-        GUI.color = new Color(1f, 1f, 0.3f, 0.6f);
-        GUI.DrawTexture(new Rect(graph.x + graph.width * cueThreshold / 100f, graph.y, 1f, graph.height), white);
-        GUI.color = new Color(1f, 0.2f, 0.2f, 0.8f);
-        GUI.DrawTexture(new Rect(graph.x + graph.width * ambushThreshold / 100f, graph.y, 1f, graph.height), white);
+        else
+        {
+            GUI.color = new Color(1f, 0.55f, 0.2f, 0.9f);
+            foreach (FuzzyRule r in fis.rules)
+            {
+                if (r.strength <= 0f) continue;
+                float hgt = r.strength * graph.height;
+                GUI.DrawTexture(new Rect(graph.x + graph.width * r.crispOutput / 100f - 1.5f, graph.yMax - hgt, 3f, hgt), white);
+            }
+        }
         GUI.color = Color.cyan;
         GUI.DrawTexture(new Rect(graph.x + graph.width * Threat / 100f - 1f, graph.y, 2f, graph.height), white);
         GUI.color = Color.white;
         y += graph.height + 4f;
 
-        string zone = Threat >= ambushThreshold ? "<color=#ff5555>AMBUSH ZONE</color>"
-                    : Threat >= cueThreshold ? "<color=#ffff66>CUE ZONE</color>" : "aman";
-        Line(ref x, ref y, $"Zona: {zone}");
-        Line(ref x, ref y, $"Cooldown cue: {Mathf.Max(0f, cueCooldown - (Time.time - lastCueTime)):0}s   ambush: {Mathf.Max(0f, ambushCooldown - (Time.time - lastAmbushTime)):0}s");
+        ThreatEffect e = Current;
+        Line(ref x, ref y, $"Efek: <color=#ff7777>aksi (cue + ambush) {e.actionChance:0}%</color>   node dekat pemain {e.nearNodeChance:0}%");
+        int lv = DominantLevel(Threat);
+        Line(ref x, ref y, $"Undian tiap {e.rollInterval:0.0}s   sisa undian {effects[lv].name}: {Mathf.Max(0, effects[lv].maxAmbushRolls - ambushRollsUsed[lv])}/{effects[lv].maxAmbushRolls}");
+        Line(ref x, ref y, pending ? $"<color=#ffff66>Cue berbunyi, monster muncul dalam {Mathf.Max(0f, pendingTime - Time.time):0.0}s</color>"
+                                   : $"Cooldown aksi: {Mathf.Max(0f, ambushCooldown - (Time.time - lastAmbushTime)):0}s");
         Line(ref x, ref y, $"Aksi terakhir: {lastAction}");
         foreach (MonsterAI m in monsters)
             if (m != null) Line(ref x, ref y, $"  {m.name}: {m.CurrentState}");

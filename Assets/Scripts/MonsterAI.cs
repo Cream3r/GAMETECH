@@ -29,6 +29,9 @@ public class MonsterAI : MonoBehaviour
     public bool randomOrder = false;
     public float waitAtWaypoint = 2f;
 
+    /// <summary>Set by FuzzyDirector: chance (0..1) to pick the waypoint closest to the player as the next one.</summary>
+    public float NearPlayerNodeChance { get; set; }
+
     [Header("Hunting (meet the player more often)")]
     [Tooltip("0 = waypoints picked fully at random. 1 = strongly prefers waypoints close to the player.")]
     [Range(0f, 1f)] public float playerBias = 0.7f;
@@ -106,6 +109,8 @@ public class MonsterAI : MonoBehaviour
     /// Unlike lastEncounterTime it is NOT reset by the hunting logic, so FuzzyDirector can use it.
     /// </summary>
     public float LastSawPlayerTime { get; private set; }
+    /// <summary>True once this monster has seen the player at least once.</summary>
+    public bool HasSeenPlayer { get; private set; }
 
     NavMeshAgent agent;
     CharacterController playerController;
@@ -202,6 +207,14 @@ public class MonsterAI : MonoBehaviour
         if (IsLitByFlashlight())
         {
             if (state != State.Frozen) EnterFrozen();
+            // Being lit by the player within view range counts as the first encounter (FuzzyDirector waits
+            // for it), so a player can't delay it by always lighting monsters first. Only the first time:
+            // keeping the light on later does NOT reset "Waktu Sejak Ancaman".
+            if (!HasSeenPlayer && PlayerInViewRange())
+            {
+                HasSeenPlayer = true;
+                LastSawPlayerTime = Time.time;
+            }
             return;
         }
 
@@ -216,7 +229,7 @@ public class MonsterAI : MonoBehaviour
         }
 
         // 3. Spotted the player -> chase.
-        if (seesPlayer) { lastEncounterTime = Time.time; LastSawPlayerTime = Time.time; }
+        if (seesPlayer) { lastEncounterTime = Time.time; LastSawPlayerTime = Time.time; HasSeenPlayer = true; }
         if (seesPlayer && state != State.Chase) StartChase();
 
         switch (state)
@@ -358,7 +371,11 @@ public class MonsterAI : MonoBehaviour
         if (waitTimer < waitAtWaypoint) return;
 
         waitTimer = 0f;
-        if (randomOrder && waypoints.Length > 1)
+        if (player != null && NearPlayerNodeChance > 0f && Random.value < NearPlayerNodeChance)
+        {
+            waypointIndex = ClosestWaypointToPlayer();
+        }
+        else if (randomOrder && waypoints.Length > 1)
         {
             waypointIndex = PickWeightedWaypoint();
         }
@@ -518,6 +535,19 @@ public class MonsterAI : MonoBehaviour
     }
 
     Vector3 EyePosition => eyes != null ? eyes.position : transform.position + Vector3.up * agent.height * 0.9f;
+
+    /// <summary>Player within viewDistance and not behind a wall (view angle ignored: used while lit).</summary>
+    bool PlayerInViewRange()
+    {
+        if (player == null) return false;
+        Vector3 eye = EyePosition;
+        foreach (Vector3 p in PlayerPoints())
+        {
+            if ((p - eye).magnitude > viewDistance) continue;
+            if (LineOfSight.IsClear(eye, p, transform, player, visionBlockingLayers)) return true;
+        }
+        return false;
+    }
 
     bool CanSeePlayer()
     {

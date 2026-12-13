@@ -10,7 +10,6 @@ import matplotlib.pyplot as plt
 out = sys.argv[1] if len(sys.argv) > 1 else "fuzzy_membership.png"
 
 # Inspector values used for the annotations.
-PROGRESS_FULL_LEAD = 15.0   # m
 CUE_THRESHOLD = 40.0
 AMBUSH_THRESHOLD = 60.0
 
@@ -40,10 +39,10 @@ variables = [
         ("Baru", (0, 0, 10, 25), BLUE),
         ("Sedang", (15, 35, 35, 55), ORANGE),
         ("Lama", (45, 70, 120, 120), RED)]),
-    dict(title="Input 3: Progres", xlabel="progres (0–1)", rng=(0, 1), sets=[
-        ("Rendah", (0, 0, 0.1, 0.3), BLUE),
-        ("Sedang", (0.15, 0.4, 0.4, 0.65), ORANGE),
-        ("Tinggi", (0.5, 0.75, 1, 1), RED)]),
+    dict(title="Input 3: Kecepatan Progres", xlabel="rute ke Finish berkurang per detik, jendela 10 s (m/s)", rng=(0, 2), sets=[
+        ("Lambat", (0, 0, 0.3, 0.7), BLUE),
+        ("Sedang", (0.3, 0.75, 0.75, 1.2), ORANGE),
+        ("Cepat", (0.9, 1.5, 2, 2), RED)]),
     dict(title="Output: Tingkat Ancaman", xlabel="ancaman (0–100)", rng=(0, 100), sets=[
         ("Rendah", (0, 0, 15, 35), BLUE),
         ("Sedang", (20, 45, 45, 65), ORANGE),
@@ -79,12 +78,6 @@ for ax, v in zip(axes.flat, variables):
     for s in ("top", "right"):
         ax.spines[s].set_visible(False)
 
-# Progres: second axis in meters of lead over the monsters.
-ax_p = axes[1, 0]
-sec = ax_p.secondary_xaxis("top", functions=(lambda p: p * PROGRESS_FULL_LEAD, lambda m: m / PROGRESS_FULL_LEAD))
-sec.set_xlabel(f"unggul atas kedua monster (m), Progress Full Lead = {PROGRESS_FULL_LEAD:g} m", fontsize=9, color="#555555")
-sec.tick_params(labelsize=9, colors="#555555")
-ax_p.set_title("Input 3: Progres", fontsize=13, fontweight="bold", loc="left", pad=34)
 
 # Output: action thresholds from the Inspector.
 ax_o = axes[1, 1]

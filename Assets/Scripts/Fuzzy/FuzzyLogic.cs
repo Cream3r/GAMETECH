@@ -11,6 +11,17 @@ using UnityEngine;
 /// </summary>
 namespace Fuzzy
 {
+    /// <summary>Inference method. Steps 1-2 (fuzzification, rule strength with min) are the same for all three.</summary>
+    public enum FuzzyMethod
+    {
+        /// <summary>Output sets clipped (min), combined (max), centroid.</summary>
+        Mamdani,
+        /// <summary>Zero-order Sugeno: each output set is one constant, weighted average of the rules.</summary>
+        Sugeno,
+        /// <summary>Each rule gives z where a monotone edge of its output set reaches the rule strength, weighted average.</summary>
+        Tsukamoto,
+    }
+
     /// <summary>
     /// Trapezoid membership function (a, b, c, d):
     /// 0 before a, rises to 1 at b, stays 1 until c, falls to 0 at d.
@@ -72,6 +83,7 @@ namespace Fuzzy
         public readonly FuzzySet[] antecedents; // one per input (same order as the inputs)
         public readonly FuzzySet consequent;
         public float strength;                   // filled in on every Evaluate (for the debug UI)
+        public float crispOutput;                // Sugeno / Tsukamoto: this rule's z (for the debug UI)
 
         public FuzzyRule(FuzzySet consequent, params FuzzySet[] antecedents)
         {
@@ -92,7 +104,10 @@ namespace Fuzzy
         }
     }
 
-    /// <summary>Mamdani inference system: N inputs, 1 output, min-AND, min-implication, max-aggregation, centroid.</summary>
+    /// <summary>
+    /// Fuzzy inference system: N inputs, 1 output, min-AND. The last steps depend on 'method':
+    /// Mamdani (min-implication, max-aggregation, centroid), Sugeno orde-0 or Tsukamoto (weighted average).
+    /// </summary>
     public class MamdaniSystem
     {
         public readonly FuzzyVariable[] inputs;
@@ -101,8 +116,12 @@ namespace Fuzzy
         /// <summary>Number of points used to compute the centroid.</summary>
         public int resolution = 201;
 
-        /// <summary>Aggregated output shape of the last Evaluate (for the debug UI).</summary>
+        /// <summary>Aggregated output shape of the last Mamdani Evaluate (for the debug UI). Null for the other methods.</summary>
         public float[] lastAggregate;
+
+        public FuzzyMethod method = FuzzyMethod.Mamdani;
+        /// <summary>Sugeno: one constant per output set, same order as output.sets.</summary>
+        public float[] sugenoConstants;
 
         public MamdaniSystem(FuzzyVariable output, params FuzzyVariable[] inputs)
         {
@@ -117,9 +136,9 @@ namespace Fuzzy
             rules.Add(rule);
         }
 
-        public float Evaluate(params float[] crisp)
+        /// <summary>Steps 1 + 2: fuzzification and rule strength (AND = min). Fills rule.strength.</summary>
+        public void ComputeStrengths(params float[] crisp)
         {
-            // 1 + 2. Fuzzification and rule strength (AND = min).
             foreach (FuzzyRule r in rules)
             {
                 float s = 1f;
@@ -130,7 +149,54 @@ namespace Fuzzy
                 }
                 r.strength = s;
             }
+        }
 
+        public float Evaluate(params float[] crisp)
+        {
+            ComputeStrengths(crisp);
+            switch (method)
+            {
+                case FuzzyMethod.Sugeno: lastAggregate = null; return WeightedAverage(SugenoZ);
+                case FuzzyMethod.Tsukamoto: lastAggregate = null; return WeightedAverage(TsukamotoZ);
+                default: return Centroid();
+            }
+        }
+
+        /// <summary>Sugeno orde-0: z = the constant of the rule's output set.</summary>
+        float SugenoZ(FuzzyRule r)
+        {
+            int k = output.sets.IndexOf(r.consequent);
+            return sugenoConstants != null && k >= 0 && k < sugenoConstants.Length ? sugenoConstants[k] : output.min;
+        }
+
+        /// <summary>
+        /// Tsukamoto: z where a monotone edge of the output set reaches the rule strength (z = mu^-1(strength)).
+        /// The first (lowest) set uses its falling edge c..d, the others their rising edge a..b.
+        /// </summary>
+        float TsukamotoZ(FuzzyRule r)
+        {
+            FuzzySet o = r.consequent;
+            if (output.sets.IndexOf(o) == 0) return o.d - r.strength * (o.d - o.c);
+            return o.a + r.strength * (o.b - o.a);
+        }
+
+        /// <summary>Sugeno / Tsukamoto: z* = sum(strength * z) / sum(strength).</summary>
+        float WeightedAverage(System.Func<FuzzyRule, float> ruleZ)
+        {
+            float num = 0f, den = 0f;
+            foreach (FuzzyRule r in rules)
+            {
+                if (r.strength <= 0f) continue;
+                r.crispOutput = ruleZ(r);
+                num += r.strength * r.crispOutput;
+                den += r.strength;
+            }
+            return den > 0f ? num / den : output.min;
+        }
+
+        /// <summary>Mamdani steps 3-5, using the strengths from ComputeStrengths.</summary>
+        public float Centroid()
+        {
             // 3 + 4. Implication (clip with min) and aggregation (max), sampled over the output range.
             if (lastAggregate == null || lastAggregate.Length != resolution) lastAggregate = new float[resolution];
             float step = (output.max - output.min) / (resolution - 1);

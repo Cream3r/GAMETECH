@@ -14,6 +14,60 @@ using UnityEngine.Rendering.Universal;
 /// </summary>
 public static class WebQualitySetup
 {
+    /// <summary>
+    /// Menu: Tools > Maze Horror > Revert Web Quality Settings
+    /// Puts back the settings from before "Apply Web Quality Settings" (the "low Quality Build" state):
+    /// Web uses "Mobile", PC URP asset MSAA off, web canvas 960x600, Decompression Fallback off.
+    /// </summary>
+    [MenuItem("Tools/Maze Horror/Revert Web Quality Settings")]
+    static void Revert()
+    {
+        var log = new System.Text.StringBuilder("Web settings put back to before:\n");
+
+        int mobile = System.Array.IndexOf(QualitySettings.names, "Mobile");
+        int pc = System.Array.IndexOf(QualitySettings.names, "PC");
+        if (mobile >= 0)
+        {
+            Object qualityAsset = AssetDatabase.LoadAllAssetsAtPath("ProjectSettings/QualitySettings.asset")[0];
+            SerializedObject so = new SerializedObject(qualityAsset);
+            SerializedProperty map = so.FindProperty("m_PerPlatformDefaultQuality");
+            for (int i = 0; i < map.arraySize; i++)
+            {
+                SerializedProperty pair = map.GetArrayElementAtIndex(i);
+                if (pair.FindPropertyRelative("first").stringValue == "WebGL")
+                    pair.FindPropertyRelative("second").intValue = mobile;
+            }
+            // The PC level's own anti-aliasing field (Unity copied the 4x MSAA there too).
+            SerializedProperty levels = so.FindProperty("m_QualitySettings");
+            if (pc >= 0 && pc < levels.arraySize)
+            {
+                SerializedProperty aa = levels.GetArrayElementAtIndex(pc).FindPropertyRelative("antiAliasing");
+                if (aa != null) aa.intValue = 0;
+            }
+            so.ApplyModifiedPropertiesWithoutUndo();
+            log.AppendLine("- Web default quality: Mobile");
+        }
+
+        if (pc >= 0 && QualitySettings.GetRenderPipelineAssetAt(pc) is UniversalRenderPipelineAsset urp)
+        {
+            Undo.RecordObject(urp, "Revert Web MSAA");
+            urp.msaaSampleCount = 1;
+            EditorUtility.SetDirty(urp);
+            log.AppendLine("- " + urp.name + ": MSAA off");
+        }
+
+        PlayerSettings.defaultWebScreenWidth = 960;
+        PlayerSettings.defaultWebScreenHeight = 600;
+        log.AppendLine("- Default web canvas: 960x600");
+
+        PlayerSettings.WebGL.decompressionFallback = false;
+        log.AppendLine("- Decompression Fallback: off");
+
+        AssetDatabase.SaveAssets();
+        Debug.Log(log.ToString());
+        EditorUtility.DisplayDialog("Web Quality", log.ToString(), "OK");
+    }
+
     [MenuItem("Tools/Maze Horror/Apply Web Quality Settings")]
     static void Apply()
     {

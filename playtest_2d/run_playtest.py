@@ -1,4 +1,4 @@
-"""Batch paired playtest runner comparing Baseline MonsterAI vs FuzzyDirector in 2D array."""
+"""Batch paired playtest runner comparing Baseline vs Mamdani vs Sugeno vs Tsukamoto in 2D array."""
 
 import argparse
 import csv
@@ -13,9 +13,16 @@ from matplotlib.colors import ListedColormap
 from scipy import stats
 
 from bots import BOT_PROFILES
+from fuzzy import FUZZY_METHODS
 from game_env import GameEnv, MazeMap
 
-
+MODES = ("Baseline", *FUZZY_METHODS)
+MODE_COLORS = {
+    "Baseline": "#4a7c59",
+    "Mamdani": "#c53030",
+    "Sugeno": "#dd6b20",
+    "Tsukamoto": "#6b46c1",
+}
 PROFILE_LABELS = {
     "experienced_backward": "Experienced (Jalan Mundur + Senter)",
     "normal_runner": "Normal Runner (Lari ke Exit)",
@@ -24,8 +31,8 @@ PROFILE_LABELS = {
 }
 
 
-def run_episode(maze: MazeMap, profile: str, use_fuzzy: bool, seed: int, record_history: bool = False):
-    env = GameEnv(maze, use_fuzzy=use_fuzzy, seed=seed, record_history=record_history)
+def run_episode(maze: MazeMap, profile: str, mode: str, seed: int, record_history: bool = False):
+    env = GameEnv(maze, mode=mode, seed=seed, record_history=record_history)
     bot = BOT_PROFILES[profile](env)
     while not env.step(*bot.decide(env.dt)):
         pass
@@ -35,11 +42,11 @@ def run_episode(maze: MazeMap, profile: str, use_fuzzy: bool, seed: int, record_
     return row, env
 
 
-def mcnemar_exact_p(b_esc_f_caught: int, b_caught_f_esc: int) -> float:
-    n = b_esc_f_caught + b_caught_f_esc
+def mcnemar_exact_p(a0_b1: int, a1_b0: int) -> float:
+    n = a0_b1 + a1_b0
     if n == 0:
         return 1.0
-    return float(stats.binomtest(min(b_esc_f_caught, b_caught_f_esc), n, 0.5).pvalue)
+    return float(stats.binomtest(min(a0_b1, a1_b0), n, 0.5).pvalue)
 
 
 def safe_wilcoxon(a: list[float], b: list[float]) -> float:
@@ -49,106 +56,94 @@ def safe_wilcoxon(a: list[float], b: list[float]) -> float:
     return float(stats.wilcoxon(a, b).pvalue)
 
 
-def safe_mannwhitney(a: list[float], b: list[float]) -> float:
-    if not a or not b:
-        return 1.0
-    if len(set(a)) == 1 and len(set(b)) == 1 and a[0] == b[0]:
-        return 1.0
-    return float(stats.mannwhitneyu(a, b, alternative="two-sided").pvalue)
+def _mode_metrics(rows: list[dict]) -> dict:
+    n = len(rows)
+    caught = [1 if r["outcome"] == "caught" else 0 for r in rows]
+    esc = [1 if r["outcome"] == "escaped" else 0 for r in rows]
+    to = [1 if r["outcome"] == "timeout" else 0 for r in rows]
+    esc_times = [r["time_s"] for r in rows if r["outcome"] == "escaped"]
+    death_times = [r["time_s"] for r in rows if r["outcome"] == "caught"]
+    return {
+        "n": n,
+        "catch_rate": sum(caught) / n,
+        "escape_rate": sum(esc) / n,
+        "timeout_rate": sum(to) / n,
+        "caught_count": sum(caught),
+        "escaped_count": sum(esc),
+        "timeout_count": sum(to),
+        "mean_time_all": float(np.mean([r["time_s"] for r in rows])),
+        "mean_escape_time": float(np.mean(esc_times)) if esc_times else None,
+        "mean_survival_when_caught": float(np.mean(death_times)) if death_times else None,
+        "mean_chases": float(np.mean([r["chases"] for r in rows])),
+        "mean_freezes": float(np.mean([r["freezes"] for r in rows])),
+        "mean_ambushes": float(np.mean([r["ambushes"] for r in rows])),
+        "mean_cues": float(np.mean([r["cues"] for r in rows])),
+        "mean_max_threat": float(np.mean([r["max_threat"] for r in rows])),
+        "mean_threat": float(np.mean([r["mean_threat"] for r in rows])),
+        "mean_min_exit_dist": float(np.mean([r["min_exit_dist_m"] for r in rows])),
+        "mean_eval_us": float(np.mean([r["mean_eval_us"] for r in rows])),
+    }
 
 
-def summarize_pairs(rows: list[dict], profiles: list[str]) -> dict:
+def _pair_comparison(rows_a: list[dict], rows_b: list[dict]) -> dict:
+    n = len(rows_a)
+    ca = [1 if r["outcome"] == "caught" else 0 for r in rows_a]
+    cb = [1 if r["outcome"] == "caught" else 0 for r in rows_b]
+    a0_b1 = sum(1 for x, y in zip(ca, cb) if x == 0 and y == 1)
+    a1_b0 = sum(1 for x, y in zip(ca, cb) if x == 1 and y == 0)
+    _, fisher_p = stats.fisher_exact([[sum(ca), n - sum(ca)], [sum(cb), n - sum(cb)]])
+    return {
+        "catch_rate_diff_pp": (sum(cb) - sum(ca)) / n * 100.0,
+        "mcnemar_a0_b1": a0_b1,
+        "mcnemar_a1_b0": a1_b0,
+        "mcnemar_p": mcnemar_exact_p(a0_b1, a1_b0),
+        "fisher_p": float(fisher_p),
+        "chases_wilcoxon_p": safe_wilcoxon([r["chases"] for r in rows_a], [r["chases"] for r in rows_b]),
+        "min_exit_dist_wilcoxon_p": safe_wilcoxon(
+            [r["min_exit_dist_m"] for r in rows_a], [r["min_exit_dist_m"] for r in rows_b]
+        ),
+        "threat_wilcoxon_p": safe_wilcoxon([r["mean_threat"] for r in rows_a], [r["mean_threat"] for r in rows_b]),
+    }
+
+
+def _compute_block(by_mode_rows: dict[str, list[dict]]) -> dict:
+    modes_stats = {m: _mode_metrics(by_mode_rows[m]) for m in MODES}
+    vs_baseline = {m: _pair_comparison(by_mode_rows["Baseline"], by_mode_rows[m]) for m in FUZZY_METHODS}
+    pairwise_fuzzy = {
+        f"{m1}_vs_{m2}": _pair_comparison(by_mode_rows[m1], by_mode_rows[m2])
+        for m1, m2 in (("Mamdani", "Sugeno"), ("Mamdani", "Tsukamoto"), ("Sugeno", "Tsukamoto"))
+    }
+    return {
+        "n_pairs": len(by_mode_rows["Baseline"]),
+        "modes": modes_stats,
+        "vs_baseline": vs_baseline,
+        "pairwise_fuzzy": pairwise_fuzzy,
+    }
+
+
+def summarize_all(rows: list[dict], profiles: list[str]) -> dict:
     by_profile = {}
     for prof in profiles:
-        base = [r for r in rows if r["profile"] == prof and r["mode"] == "Baseline"]
-        fuzz = [r for r in rows if r["profile"] == prof and r["mode"] == "Fuzzy"]
-        by_profile[prof] = _compute_stats(base, fuzz)
+        by_mode = {m: [r for r in rows if r["profile"] == prof and r["mode"] == m] for m in MODES}
+        by_profile[prof] = _compute_block(by_mode)
 
-    all_base = [r for r in rows if r["mode"] == "Baseline"]
-    all_fuzz = [r for r in rows if r["mode"] == "Fuzzy"]
-    return {"overall": _compute_stats(all_base, all_fuzz), "by_profile": by_profile}
+    all_by_mode = {m: [r for r in rows if r["mode"] == m] for m in MODES}
+    return {"overall": _compute_block(all_by_mode), "by_profile": by_profile}
 
 
-def _compute_stats(base: list[dict], fuzz: list[dict]) -> dict:
-    n = len(base)
-    b_caught = [1 if r["outcome"] == "caught" else 0 for r in base]
-    f_caught = [1 if r["outcome"] == "caught" else 0 for r in fuzz]
-    b_esc = [1 if r["outcome"] == "escaped" else 0 for r in base]
-    f_esc = [1 if r["outcome"] == "escaped" else 0 for r in fuzz]
-    b_to = [1 if r["outcome"] == "timeout" else 0 for r in base]
-    f_to = [1 if r["outcome"] == "timeout" else 0 for r in fuzz]
-
-    # McNemar discordants on death/caught
-    b0_f1 = sum(1 for bc, fc in zip(b_caught, f_caught) if bc == 0 and fc == 1)
-    b1_f0 = sum(1 for bc, fc in zip(b_caught, f_caught) if bc == 1 and fc == 0)
-    mcnemar_p = mcnemar_exact_p(b0_f1, b1_f0)
-
-    bc_sum, fc_sum = sum(b_caught), sum(f_caught)
-    _, fisher_p = stats.fisher_exact([[bc_sum, n - bc_sum], [fc_sum, n - fc_sum]])
-
-    b_esc_times = [r["time_s"] for r in base if r["outcome"] == "escaped"]
-    f_esc_times = [r["time_s"] for r in fuzz if r["outcome"] == "escaped"]
-    b_death_times = [r["time_s"] for r in base if r["outcome"] == "caught"]
-    f_death_times = [r["time_s"] for r in fuzz if r["outcome"] == "caught"]
-
-    b_chases = [r["chases"] for r in base]
-    f_chases = [r["chases"] for r in fuzz]
-    b_freezes = [r["freezes"] for r in base]
-    f_freezes = [r["freezes"] for r in fuzz]
-    b_min_dist = [r["min_exit_dist_m"] for r in base]
-    f_min_dist = [r["min_exit_dist_m"] for r in fuzz]
-
-    return {
-        "n_pairs": n,
-        "baseline": {
-            "catch_rate": bc_sum / n,
-            "escape_rate": sum(b_esc) / n,
-            "timeout_rate": sum(b_to) / n,
-            "caught_count": bc_sum,
-            "escaped_count": sum(b_esc),
-            "timeout_count": sum(b_to),
-            "mean_time_all": float(np.mean([r["time_s"] for r in base])),
-            "mean_escape_time": float(np.mean(b_esc_times)) if b_esc_times else None,
-            "mean_survival_when_caught": float(np.mean(b_death_times)) if b_death_times else None,
-            "mean_chases": float(np.mean(b_chases)),
-            "mean_freezes": float(np.mean(b_freezes)),
-            "mean_ambushes": 0.0,
-            "mean_cues": 0.0,
-            "mean_min_exit_dist": float(np.mean(b_min_dist)),
-        },
-        "fuzzy": {
-            "catch_rate": fc_sum / n,
-            "escape_rate": sum(f_esc) / n,
-            "timeout_rate": sum(f_to) / n,
-            "caught_count": fc_sum,
-            "escaped_count": sum(f_esc),
-            "timeout_count": sum(f_to),
-            "mean_time_all": float(np.mean([r["time_s"] for r in fuzz])),
-            "mean_escape_time": float(np.mean(f_esc_times)) if f_esc_times else None,
-            "mean_survival_when_caught": float(np.mean(f_death_times)) if f_death_times else None,
-            "mean_chases": float(np.mean(f_chases)),
-            "mean_freezes": float(np.mean(f_freezes)),
-            "mean_ambushes": float(np.mean([r["ambushes"] for r in fuzz])),
-            "mean_cues": float(np.mean([r["cues"] for r in fuzz])),
-            "mean_max_threat": float(np.mean([r["max_threat"] for r in fuzz])),
-            "mean_min_exit_dist": float(np.mean(f_min_dist)),
-        },
-        "comparison": {
-            "catch_rate_diff_pp": (fc_sum - bc_sum) / n * 100.0,
-            "mcnemar_b0_f1": b0_f1,
-            "mcnemar_b1_f0": b1_f0,
-            "mcnemar_p": mcnemar_p,
-            "fisher_p": float(fisher_p),
-            "chases_wilcoxon_p": safe_wilcoxon(b_chases, f_chases),
-            "min_exit_dist_wilcoxon_p": safe_wilcoxon(b_min_dist, f_min_dist),
-            "escape_time_mw_p": safe_mannwhitney(b_esc_times, f_esc_times),
-        },
-    }
+def _sig_star(p: float) -> str:
+    if p < 0.001:
+        return "***"
+    if p < 0.01:
+        return "**"
+    if p < 0.05:
+        return "*"
+    return "ns"
 
 
 def make_comparison_charts(summary: dict, profiles: list[str], out_path: pathlib.Path) -> None:
     plt.rcParams["font.family"] = "DejaVu Sans"
-    fig, axes = plt.subplots(2, 2, figsize=(14, 9.5))
+    fig, axes = plt.subplots(2, 2, figsize=(15.5, 10.0))
     fig.patch.set_facecolor("white")
 
     short_names = [
@@ -160,40 +155,51 @@ def make_comparison_charts(summary: dict, profiles: list[str], out_path: pathlib
     if len(profiles) != 4:
         short_names = profiles
     x = np.arange(len(profiles))
-    w = 0.36
+    w = 0.20
+    offsets = [-1.5 * w, -0.5 * w, 0.5 * w, 1.5 * w]
 
-    b_stats = [summary["by_profile"][p]["baseline"] for p in profiles]
-    f_stats = [summary["by_profile"][p]["fuzzy"] for p in profiles]
-    comps = [summary["by_profile"][p]["comparison"] for p in profiles]
-
-    # 1. Catch / Death Rate (%)
+    # 1. Catch / Death Rate (%) per Profile
     ax = axes[0, 0]
-    b_cr = [s["catch_rate"] * 100 for s in b_stats]
-    f_cr = [s["catch_rate"] * 100 for s in f_stats]
-    bars1 = ax.bar(x - w / 2, b_cr, w, label="Baseline (MonsterAI)", color="#4a7c59")
-    bars2 = ax.bar(x + w / 2, f_cr, w, label="Fuzzy (Mamdani Director)", color="#c53030")
-    for idx, (b1, b2, comp) in enumerate(zip(bars1, bars2, comps)):
-        ax.text(b1.get_x() + b1.get_width() / 2, b1.get_height() + 1.5, f"{b1.get_height():.1f}%", ha="center", fontsize=9)
-        sig = "***" if comp["mcnemar_p"] < 0.001 else ("**" if comp["mcnemar_p"] < 0.01 else ("*" if comp["mcnemar_p"] < 0.05 else "ns"))
-        ax.text(b2.get_x() + b2.get_width() / 2, b2.get_height() + 1.5, f"{b2.get_height():.1f}%\n({sig})", ha="center", fontsize=9, fontweight="bold", color="#8c1c13")
+    for idx, mode in enumerate(MODES):
+        vals = [summary["by_profile"][p]["modes"][mode]["catch_rate"] * 100.0 for p in profiles]
+        bars = ax.bar(x + offsets[idx], vals, w, label=mode, color=MODE_COLORS[mode])
+        for p_idx, b in enumerate(bars):
+            lbl = f"{b.get_height():.0f}%"
+            if mode != "Baseline":
+                sig = _sig_star(summary["by_profile"][profiles[p_idx]]["vs_baseline"][mode]["mcnemar_p"])
+                lbl = f"{b.get_height():.0f}%\n{sig}"
+            ax.text(
+                b.get_x() + b.get_width() / 2,
+                b.get_height() + 1.5,
+                lbl,
+                ha="center",
+                va="bottom",
+                fontsize=7.5,
+                fontweight="bold" if mode != "Baseline" else "normal",
+            )
     ax.set_xticks(x)
     ax.set_xticklabels(short_names, fontsize=9.5)
     ax.set_ylim(0, 118)
     ax.set_ylabel("Catch / Death Rate (%)")
-    ax.set_title("1. Tingkat Kematian Pemain (Catch Rate)", fontweight="bold", loc="left")
+    ax.set_title("1. Tingkat Kematian Pemain (Catch Rate vs Baseline)", fontweight="bold", loc="left")
     ax.grid(axis="y", color="#eeeeee")
     ax.set_axisbelow(True)
-    ax.legend(frameon=False)
+    ax.legend(frameon=False, ncol=4, loc="upper right", fontsize=8.5)
 
-    # 2. Escape Rate (%)
+    # 2. Escape Rate (%) per Profile
     ax = axes[0, 1]
-    b_er = [s["escape_rate"] * 100 for s in b_stats]
-    f_er = [s["escape_rate"] * 100 for s in f_stats]
-    bars1 = ax.bar(x - w / 2, b_er, w, label="Baseline (MonsterAI)", color="#2b6cb0")
-    bars2 = ax.bar(x + w / 2, f_er, w, label="Fuzzy (Mamdani Director)", color="#dd6b20")
-    for b1, b2 in zip(bars1, bars2):
-        ax.text(b1.get_x() + b1.get_width() / 2, b1.get_height() + 1.5, f"{b1.get_height():.1f}%", ha="center", fontsize=9)
-        ax.text(b2.get_x() + b2.get_width() / 2, b2.get_height() + 1.5, f"{b2.get_height():.1f}%", ha="center", fontsize=9, fontweight="bold")
+    for idx, mode in enumerate(MODES):
+        vals = [summary["by_profile"][p]["modes"][mode]["escape_rate"] * 100.0 for p in profiles]
+        bars = ax.bar(x + offsets[idx], vals, w, label=mode, color=MODE_COLORS[mode])
+        for b in bars:
+            ax.text(
+                b.get_x() + b.get_width() / 2,
+                b.get_height() + 1.5,
+                f"{b.get_height():.0f}%",
+                ha="center",
+                va="bottom",
+                fontsize=7.5,
+            )
     ax.set_xticks(x)
     ax.set_xticklabels(short_names, fontsize=9.5)
     ax.set_ylim(0, 115)
@@ -201,66 +207,88 @@ def make_comparison_charts(summary: dict, profiles: list[str], out_path: pathlib
     ax.set_title("2. Tingkat Keberhasilan Kabur (Escape Rate)", fontweight="bold", loc="left")
     ax.grid(axis="y", color="#eeeeee")
     ax.set_axisbelow(True)
-    ax.legend(frameon=False)
+    ax.legend(frameon=False, ncol=4, loc="upper right", fontsize=8.5)
 
-    # 3. Mean Chases & Ambushes
+    # 3. Mean Chases & Ambushes across Profiles
     ax = axes[1, 0]
-    b_ch = [s["mean_chases"] for s in b_stats]
-    f_ch = [s["mean_chases"] for s in f_stats]
-    f_am = [s["mean_ambushes"] for s in f_stats]
-    ax.bar(x - w / 2, b_ch, w, label="Baseline Chases", color="#718096")
-    ax.bar(x + w / 2, f_ch, w, label="Fuzzy Chases", color="#d69e2e")
-    ax.plot(x + w / 2, f_am, "o--", color="#9b2c2c", linewidth=2, markersize=7, label="Fuzzy Ambushes / Run")
-    for idx in range(len(profiles)):
-        ax.text(x[idx] - w / 2, b_ch[idx] + 0.15, f"{b_ch[idx]:.1f}", ha="center", fontsize=8.5)
-        ax.text(x[idx] + w / 2, f_ch[idx] + 0.15, f"{f_ch[idx]:.1f}", ha="center", fontsize=8.5, fontweight="bold")
-        ax.text(x[idx] + w / 2 + 0.08, f_am[idx] + 0.18, f"{f_am[idx]:.1f}", fontsize=8.5, color="#9b2c2c", fontweight="bold")
+    max_c = 0.0
+    for idx, mode in enumerate(MODES):
+        chases = [summary["by_profile"][p]["modes"][mode]["mean_chases"] for p in profiles]
+        max_c = max(max_c, max(chases))
+        bars = ax.bar(x + offsets[idx], chases, w, label=f"{mode} Chases", color=MODE_COLORS[mode], alpha=0.88)
+        for b in bars:
+            ax.text(b.get_x() + b.get_width() / 2, b.get_height() + 0.08, f"{b.get_height():.1f}", ha="center", fontsize=7.5)
+        if mode != "Baseline":
+            amb = [summary["by_profile"][p]["modes"][mode]["mean_ambushes"] for p in profiles]
+            ax.plot(x + offsets[idx], amb, "o--", color=MODE_COLORS[mode], linewidth=1.6, markersize=5, label=f"{mode} Ambush")
     ax.set_xticks(x)
     ax.set_xticklabels(short_names, fontsize=9.5)
-    ax.set_ylim(0, max(f_ch) * 1.38)
-    ax.set_ylabel("Rata-rata Kejadian per Playtest")
-    ax.set_title("3. Frekuensi Chase & Fuzzy Ambush", fontweight="bold", loc="left")
+    ax.set_ylim(0, max(3.5, max_c * 1.42))
+    ax.set_ylabel("Rata-rata Kejadian / Playtest")
+    ax.set_title("3. Frekuensi Chase & Fuzzy Ambush (Titik = Ambush/Run)", fontweight="bold", loc="left")
     ax.grid(axis="y", color="#eeeeee")
     ax.set_axisbelow(True)
-    ax.legend(frameon=False, loc="upper right")
+    ax.legend(frameon=False, ncol=2, loc="upper right", fontsize=7.5)
 
-    # 4. Mean Closest Distance to Exit (m) — smaller means closer to winning
+    # 4. Overall Comparison of the 4 Modes: Catch Rate, Mean Threat, Min Exit Dist, Eval Time
     ax = axes[1, 1]
-    b_md = [s["mean_min_exit_dist"] for s in b_stats]
-    f_md = [s["mean_min_exit_dist"] for s in f_stats]
-    bars1 = ax.bar(x - w / 2, b_md, w, label="Baseline", color="#319795")
-    bars2 = ax.bar(x + w / 2, f_md, w, label="Fuzzy", color="#805ad5")
-    for b1, b2 in zip(bars1, bars2):
-        ax.text(b1.get_x() + b1.get_width() / 2, b1.get_height() + 3, f"{b1.get_height():.0f}m", ha="center", fontsize=8.5)
-        ax.text(b2.get_x() + b2.get_width() / 2, b2.get_height() + 3, f"{b2.get_height():.0f}m", ha="center", fontsize=8.5, fontweight="bold")
-    ax.set_xticks(x)
-    ax.set_xticklabels(short_names, fontsize=9.5)
-    ax.set_ylabel("Jarak Minimum ke Exit (m)")
-    ax.set_title("4. Rata-rata Jarak Terdekat ke Exit (Lebih Besar = Lebih Terhambat)", fontweight="bold", loc="left")
+    ov_m = summary["overall"]["modes"]
+    mx = np.arange(len(MODES))
+    bw = 0.34
+    min_dists = [ov_m[m]["mean_min_exit_dist"] for m in MODES]
+    threats = [ov_m[m]["mean_threat"] for m in MODES]
+    eval_us = [ov_m[m]["mean_eval_us"] for m in MODES]
+
+    b1 = ax.bar(mx - bw / 2, min_dists, bw, label="Mean Min Dist to Exit (m)", color="#319795")
+    ax.set_ylim(0, max(min_dists) * 1.35)
+    ax.set_ylabel("Jarak Min ke Exit (m)", color="#234e52")
+    ax.set_xticks(mx)
+    ax.set_xticklabels(
+        [f"{m}\n({eval_us[i]:.1f} us/eval)" if m != "Baseline" else "Baseline\n(no fuzzy)" for i, m in enumerate(MODES)],
+        fontsize=9,
+    )
+    for b in b1:
+        ax.text(b.get_x() + b.get_width() / 2, b.get_height() + 5, f"{b.get_height():.0f}m", ha="center", fontsize=8.5, fontweight="bold")
+
+    ax2 = ax.twinx()
+    b2 = ax2.bar(mx + bw / 2, threats, bw, label="Mean Threat (0-100)", color="#d69e2e")
+    ax2.set_ylim(0, 100)
+    ax2.set_ylabel("Mean Threat (0-100)", color="#744210")
+    for b in b2:
+        if b.get_height() > 0:
+            ax2.text(b.get_x() + b.get_width() / 2, b.get_height() + 2, f"{b.get_height():.1f}", ha="center", fontsize=8.5, fontweight="bold", color="#744210")
+
+    ax.set_title("4. Perbandingan Keseluruhan: Progres Terhambat, Threat & Kecepatan", fontweight="bold", loc="left")
     ax.grid(axis="y", color="#eeeeee")
     ax.set_axisbelow(True)
-    ax.legend(frameon=False)
+    h1, l1 = ax.get_legend_handles_labels()
+    h2, l2 = ax2.get_legend_handles_labels()
+    ax.legend(h1 + h2, l1 + l2, frameon=False, loc="upper left", fontsize=8)
 
-    for ax in axes.flat:
-        ax.spines["top"].set_visible(False)
-        ax.spines["right"].set_visible(False)
+    for a in axes.flat:
+        a.spines["top"].set_visible(False)
+        if a is not ax:
+            a.spines["right"].set_visible(False)
+    ax2.spines["top"].set_visible(False)
 
     ov = summary["overall"]
     n_tot = ov["n_pairs"]
+    om = ov["modes"]
     fig.suptitle(
-        f"Playtest Simulasi 2D Array: Baseline MonsterAI vs Fuzzy Mamdani Director ({n_tot} Pasang Skenario)",
-        fontsize=14,
+        f"Playtest 2D Array: Baseline vs 3 Algoritma Fuzzy (Mamdani, Sugeno, Tsukamoto) — {n_tot} Pasang Skenario",
+        fontsize=13.5,
         fontweight="bold",
         y=0.98,
     )
     fig.text(
         0.5,
         0.01,
-        f"Overall Catch Rate: Baseline {ov['baseline']['catch_rate']*100:.1f}% -> Fuzzy {ov['fuzzy']['catch_rate']*100:.1f}% "
-        f"(+{ov['comparison']['catch_rate_diff_pp']:.1f} pp, McNemar p={ov['comparison']['mcnemar_p']:.2e}). "
-        "* p<0.05, ** p<0.01, *** p<0.001",
+        f"Overall Catch Rate: Baseline {om['Baseline']['catch_rate']*100:.1f}% | "
+        f"Mamdani {om['Mamdani']['catch_rate']*100:.1f}% | "
+        f"Sugeno {om['Sugeno']['catch_rate']*100:.1f}% | "
+        f"Tsukamoto {om['Tsukamoto']['catch_rate']*100:.1f}%   (* p<0.05, ** p<0.01, *** p<0.001 vs Baseline)",
         ha="center",
-        fontsize=10,
+        fontsize=9.5,
         color="#333333",
     )
     plt.tight_layout(rect=(0, 0.03, 1, 0.95))
@@ -269,44 +297,39 @@ def make_comparison_charts(summary: dict, profiles: list[str], out_path: pathlib
 
 
 def make_replay_chart(maze: MazeMap, rows: list[dict], out_path: pathlib.Path) -> tuple[str, int] | None:
-    """Pick a paired seed where Baseline escaped and Fuzzy caught, and visualize both 2D trajectories."""
-    by_pair = {}
+    """Visualize a single paired seed across all 4 modes (Baseline, Mamdani, Sugeno, Tsukamoto)."""
+    by_pair: dict[tuple[str, int], dict[str, dict]] = {}
     for r in rows:
         by_pair.setdefault((r["profile"], r["seed"]), {})[r["mode"]] = r
 
-    chosen = None
-    for pref in ("experienced_backward", "normal_runner", "cautious_stealth", "explorer"):
-        for (prof, seed), pair in sorted(by_pair.items()):
-            if prof != pref:
-                continue
-            b, f = pair.get("Baseline"), pair.get("Fuzzy")
-            if b and f and b["outcome"] == "escaped" and f["outcome"] == "caught" and f["ambushes"] > 0:
-                chosen = (prof, seed)
-                break
-        if chosen:
-            break
+    best_choice = None
+    best_score = -1
+    for (prof, seed), pair in sorted(by_pair.items()):
+        if len(pair) != len(MODES):
+            continue
+        b = pair["Baseline"]
+        if b["outcome"] != "escaped":
+            continue
+        caught_fuzzy = sum(1 for m in FUZZY_METHODS if pair[m]["outcome"] == "caught")
+        amb_fuzzy = sum(1 for m in FUZZY_METHODS if pair[m]["ambushes"] > 0)
+        pref_bonus = 2 if prof == "experienced_backward" else (1 if prof == "normal_runner" else 0)
+        score = caught_fuzzy * 10 + amb_fuzzy * 3 + pref_bonus
+        if score > best_score:
+            best_score = score
+            best_choice = (prof, seed)
 
-    if chosen is None:
-        # Fallback: any seed with ambushes
-        for (prof, seed), pair in sorted(by_pair.items()):
-            if pair.get("Fuzzy", {}).get("ambushes", 0) > 0:
-                chosen = (prof, seed)
-                break
-    if chosen is None:
-        return None
+    if best_choice is None:
+        best_choice = (rows[0]["profile"], rows[0]["seed"])
 
-    prof, seed = chosen
-    _, env_b = run_episode(maze, prof, False, seed, record_history=True)
-    _, env_f = run_episode(maze, prof, True, seed, record_history=True)
+    prof, seed = best_choice
+    envs = {m: run_episode(maze, prof, m, seed, record_history=True)[1] for m in MODES}
 
     cmap = ListedColormap(["#f4f1ea", "#222222", "#38a169"])
-    fig, axes = plt.subplots(1, 2, figsize=(13, 8.2))
+    fig, axes = plt.subplots(2, 2, figsize=(13.5, 14.5))
     fig.patch.set_facecolor("white")
 
-    for ax, env, title in [
-        (axes[0], env_b, f"Baseline (MonsterAI)\nOutcome: {env_b.outcome.upper()} ({env_b.t:.1f}s)"),
-        (axes[1], env_f, f"Fuzzy Mamdani Director\nOutcome: {env_f.outcome.upper()} ({env_f.t:.1f}s, {len(env_f.ambush_events)} ambush)"),
-    ]:
+    for ax, mode in zip(axes.flat, MODES):
+        env = envs[mode]
         ax.imshow(maze.grid, cmap=cmap, origin="lower", interpolation="nearest")
         pr = [p[0] for p in env.player_path]
         pc = [p[1] for p in env.player_path]
@@ -329,21 +352,22 @@ def make_replay_chart(maze: MazeMap, rows: list[dict], out_path: pathlib.Path) -
                 zorder=7,
                 label="Fuzzy Ambush",
             )
-        ax.set_title(title, fontsize=11.5, fontweight="bold")
+        extra = f", {len(env.ambush_events)} ambush" if mode != "Baseline" else ""
+        ax.set_title(f"{mode}: {env.outcome.upper()} ({env.t:.1f}s{extra})", fontsize=12, fontweight="bold")
         ax.set_xticks([])
         ax.set_yticks([])
         ax.legend(loc="lower right", fontsize=8, framealpha=0.9)
 
     fig.suptitle(
-        f"Contoh Replay 2D Array ({PROFILE_LABELS.get(prof, prof)}, Seed #{seed})",
-        fontsize=13.5,
+        f"Replay 2D Array 4 Mode ({PROFILE_LABELS.get(prof, prof)}, Seed #{seed})",
+        fontsize=14,
         fontweight="bold",
-        y=0.98,
+        y=0.99,
     )
-    plt.tight_layout(rect=(0, 0, 1, 0.94))
-    fig.savefig(out_path, dpi=180)
+    plt.tight_layout(rect=(0, 0, 1, 0.97))
+    fig.savefig(out_path, dpi=170)
     plt.close(fig)
-    return chosen
+    return best_choice
 
 
 def write_report(
@@ -355,78 +379,77 @@ def write_report(
     out_path: pathlib.Path,
 ) -> None:
     ov = summary["overall"]
+    om = ov["modes"]
+    vb = ov["vs_baseline"]
     lines = [
-        "# Laporan Playtest Simulasi 2D Array: Baseline vs Fuzzy Mamdani Director",
+        "# Laporan Playtest Simulasi 2D Array: Baseline vs 3 Algoritma Fuzzy (Mamdani, Sugeno, Tsukamoto)",
         "",
         "## 1. Ringkasan Eksekutif",
-        f"- **Total run simulasi**: `{ov['n_pairs'] * 2}` run (`{ov['n_pairs']}` pasang skenario identik across `{len(profiles)}` profil pemain).",
-        f"- **Representasi game**: 2D array integer `{maze.rows} x {maze.cols}` (1 sel = 1.0 m) diekstrak langsung dari `SampleScene.unity` (`shortest_path_start_to_exit = {maze.dist_to_exit_at(*maze.player_start)} m`).",
-        "- **Aturan penglihatan**: pemain hanya melihat `3.5 m` dalam gelap atau hingga ujung sorot senter (`15.0 m`, kerucut `55°`), sedangkan monster memiliki penglihatan gelap `20.0 m` (`120°`).",
+        f"- **Total run simulasi**: `{ov['n_pairs'] * len(MODES)}` run (`{ov['n_pairs']}` pasang skenario identik across `{len(profiles)}` profil pemain x `{len(MODES)}` mode).",
+        f"- **Model Fuzzy (`e3d9d51`)**: 4 input (`Rasio Belakang`, `Waktu Sejak Ancaman`, `Kecepatan Progres`, `Aktivitas Gerak`), 81 aturan, `MixEffects` (`cueLeadTime = 2.0s`, `NearPlayerNodeChance`, `startTimerOnFirstEncounter = true`).",
+        f"- **Representasi game**: 2D array integer `{maze.rows} x {maze.cols}` (1 sel = 1.0 m, `shortest_path_start_to_exit = {maze.dist_to_exit_at(*maze.player_start)} m`).",
+        "- **Aturan penglihatan**: pemain melihat `3.5 m` dalam gelap atau hingga ujung sorot senter (`15.0 m`, kerucut `55°`), sedangkan monster memiliki penglihatan gelap `20.0 m` (`120°`).",
         f"- **Waktu eksekusi**: `{elapsed_s:.2f}` detik.",
-        f"- **Catch Rate (Pemain Tertangkap) Keseluruhan**: Baseline `{ov['baseline']['catch_rate']*100:.2f}%` -> Fuzzy `{ov['fuzzy']['catch_rate']*100:.2f}%` (**{ov['comparison']['catch_rate_diff_pp']:+.2f} pp**, McNemar exact `p = {ov['comparison']['mcnemar_p']:.3e}`, Fisher exact `p = {ov['comparison']['fisher_p']:.3e}`).",
-        f"- **Escape Rate Keseluruhan**: Baseline `{ov['baseline']['escape_rate']*100:.2f}%` -> Fuzzy `{ov['fuzzy']['escape_rate']*100:.2f}%`.",
-        f"- **Rata-rata Chase**: `{ov['baseline']['mean_chases']:.2f}` -> `{ov['fuzzy']['mean_chases']:.2f}` per skenario (`Wilcoxon p = {ov['comparison']['chases_wilcoxon_p']:.3e}`), dengan rata-rata `{ov['fuzzy']['mean_ambushes']:.2f}` ambush dan `{ov['fuzzy']['mean_cues']:.2f}` cue sound pada mode Fuzzy.",
         "",
-        "## 2. Perbandingan Per Profil Pemain",
+        "## 2. Perbandingan Keseluruhan (4 Mode)",
         "",
-        "| Profil Pemain | N | Catch Rate Base | Catch Rate Fuzzy | Selisih (pp) | Escape Base | Escape Fuzzy | Ambush/Run | McNemar p-value |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+        "| Mode | Catch Rate | Selisih vs Baseline | Escape Rate | Mean Chases | Ambush/Run | Cue/Run | Mean Threat | Min Dist to Exit | Eval Time (us) | McNemar p vs Base |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
-    for p in profiles:
-        st = summary["by_profile"][p]
-        b, f, c = st["baseline"], st["fuzzy"], st["comparison"]
+    for mode in MODES:
+        s = om[mode]
+        diff_str = "-" if mode == "Baseline" else f"{vb[mode]['catch_rate_diff_pp']:+.2f} pp"
+        p_str = "-" if mode == "Baseline" else f"{vb[mode]['mcnemar_p']:.3e}"
         lines.append(
-            f"| {PROFILE_LABELS.get(p, p)} | {st['n_pairs']} | {b['catch_rate']*100:.1f}% | {f['catch_rate']*100:.1f}% | "
-            f"{c['catch_rate_diff_pp']:+.1f} | {b['escape_rate']*100:.1f}% | {f['escape_rate']*100:.1f}% | "
-            f"{f['mean_ambushes']:.2f} | {c['mcnemar_p']:.3e} |"
+            f"| **{mode}** | {s['catch_rate']*100:.2f}% | {diff_str} | {s['escape_rate']*100:.2f}% | "
+            f"{s['mean_chases']:.2f} | {s['mean_ambushes']:.2f} | {s['mean_cues']:.2f} | "
+            f"{s['mean_threat']:.2f} | {s['mean_min_exit_dist']:.1f}m | {s['mean_eval_us']:.2f} | {p_str} |"
         )
 
     lines.extend([
         "",
-        "## 3. Metrik Tekanan & Progres Pemain",
+        "## 3. Catch Rate & Ambush Per Profil Pemain",
         "",
-        "| Profil Pemain | Chases (Base / Fuzzy) | Freezes (Base / Fuzzy) | Min Dist to Exit (Base / Fuzzy) | Survival Time saat Tertangkap (Base / Fuzzy) |",
-        "|---|---:|---:|---:|---:|",
+        "| Profil Pemain | Base Catch | Mamdani Catch (Ambush) | Sugeno Catch (Ambush) | Tsukamoto Catch (Ambush) | Base Escape -> Terbaik Fuzzy Escape |",
+        "|---|---:|---:|---:|---:|---:|",
     ])
     for p in profiles:
-        st = summary["by_profile"][p]
-        b, f = st["baseline"], st["fuzzy"]
-        bs = f"{b['mean_survival_when_caught']:.1f}s" if b["mean_survival_when_caught"] is not None else "-"
-        fs = f"{f['mean_survival_when_caught']:.1f}s" if f["mean_survival_when_caught"] is not None else "-"
+        pm = summary["by_profile"][p]["modes"]
+        best_esc = min(pm[m]["escape_rate"] for m in FUZZY_METHODS)
         lines.append(
-            f"| {PROFILE_LABELS.get(p, p)} | {b['mean_chases']:.2f} / {f['mean_chases']:.2f} | "
-            f"{b['mean_freezes']:.2f} / {f['mean_freezes']:.2f} | "
-            f"{b['mean_min_exit_dist']:.1f}m / {f['mean_min_exit_dist']:.1f}m | {bs} / {fs} |"
+            f"| {PROFILE_LABELS.get(p, p)} | {pm['Baseline']['catch_rate']*100:.1f}% | "
+            f"{pm['Mamdani']['catch_rate']*100:.1f}% ({pm['Mamdani']['mean_ambushes']:.2f}) | "
+            f"{pm['Sugeno']['catch_rate']*100:.1f}% ({pm['Sugeno']['mean_ambushes']:.2f}) | "
+            f"{pm['Tsukamoto']['catch_rate']*100:.1f}% ({pm['Tsukamoto']['mean_ambushes']:.2f}) | "
+            f"{pm['Baseline']['escape_rate']*100:.1f}% -> {best_esc*100:.1f}% |"
         )
-
-    # Sample 2D array slice around start
-    env_sample = GameEnv(maze, use_fuzzy=True, seed=42)
-    arr = env_sample.to_2d_array()
-    sr, sc = maze.player_start
-    snippet = "\n".join(
-        "".join(arr[r][max(0, sc - 14) : min(maze.cols, sc + 15)])
-        for r in range(min(maze.rows - 1, sr + 18), max(-1, sr - 3), -1)
-    )
 
     lines.extend([
         "",
-        "## 4. Contoh Representasi 2D Array (`env.to_2d_array()`)",
-        "Legenda: `#` = tembok, `.` = lantai, `P` = pemain, `M` = monster patrol, `C` = monster chase, `F` = monster frozen, `E` = exit.",
-        "```text",
-        snippet,
-        "```",
+        "## 4. Perbandingan Antar-3 Metode Fuzzy (Pairwise)",
+        "",
+        "| Pasangan Metode | Selisih Catch Rate | McNemar p-value | Threat Wilcoxon p | Chases Wilcoxon p |",
+        "|---|---:|---:|---:|---:|",
+    ])
+    for k, comp in ov["pairwise_fuzzy"].items():
+        lines.append(
+            f"| `{k.replace('_', ' ')}` | {comp['catch_rate_diff_pp']:+.2f} pp | {comp['mcnemar_p']:.3e} | "
+            f"{comp['threat_wilcoxon_p']:.3e} | {comp['chases_wilcoxon_p']:.3e} |"
+        )
+
+    lines.extend([
         "",
         "## 5. Artefak Output",
         "- `results.csv`: Data mentah seluruh run simulasi.",
-        "- `summary.json`: Ringkasan statistik lengkap dan p-value.",
-        "- `comparison_charts.png`: Grafik perbandingan Catch Rate, Escape Rate, Chase/Ambush, dan Min Distance to Exit.",
-        f"- `maze_2d_replay.png`: Visualisasi lintasan 2D array berpasangan" + (f" (Profil `{replay_choice[0]}`, Seed `#{replay_choice[1]}`)." if replay_choice else "."),
+        "- `summary.json`: Ringkasan statistik lengkap dan uji hipotesis.",
+        "- `comparison_charts.png`: Grafik perbandingan 4 mode (Catch Rate, Escape Rate, Chase/Ambush, Mean Threat & Speed).",
+        f"- `maze_2d_replay.png`: Visualisasi lintasan 2D array 4 mode" + (f" (Profil `{replay_choice[0]}`, Seed `#{replay_choice[1]}`)." if replay_choice else "."),
     ])
     out_path.write_text("\n".join(lines), encoding="utf-8")
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Paired 2D array playtest: Baseline vs FuzzyDirector")
+    parser = argparse.ArgumentParser(description="Paired 2D array playtest: Baseline vs Mamdani vs Sugeno vs Tsukamoto")
     parser.add_argument("--scenarios", type=int, default=100, help="Paired scenarios per bot profile")
     parser.add_argument("--seed", type=int, default=42, help="Base RNG seed")
     parser.add_argument("--profiles", type=str, default="all", help="Comma-separated profiles or 'all'")
@@ -443,37 +466,33 @@ def main():
     for prof in profiles:
         for i in range(args.scenarios):
             seed = args.seed + i
-            r_base, _ = run_episode(maze, prof, False, seed)
-            r_fuzz, _ = run_episode(maze, prof, True, seed)
-            rows.append(r_base)
-            rows.append(r_fuzz)
+            for mode in MODES:
+                row, _ = run_episode(maze, prof, mode, seed)
+                rows.append(row)
     elapsed = time.perf_counter() - t0
 
     csv_path = out_dir / "results.csv"
-    fieldnames = list(rows[0].keys())
     with csv_path.open("w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
         writer.writeheader()
         writer.writerows(rows)
 
-    summary = summarize_pairs(rows, profiles)
+    summary = summarize_all(rows, profiles)
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
 
     make_comparison_charts(summary, profiles, out_dir / "comparison_charts.png")
     replay_choice = make_replay_chart(maze, rows, out_dir / "maze_2d_replay.png")
     write_report(maze, summary, profiles, elapsed, replay_choice, out_dir / "report.md")
 
-    ov = summary["overall"]
+    om = summary["overall"]["modes"]
+    vb = summary["overall"]["vs_baseline"]
     print(f"Completed {len(rows)} runs in {elapsed:.2f}s -> {out_dir}")
-    print(
-        f"Overall Catch Rate: Baseline {ov['baseline']['catch_rate']*100:.1f}% vs Fuzzy {ov['fuzzy']['catch_rate']*100:.1f}% "
-        f"(+{ov['comparison']['catch_rate_diff_pp']:.1f} pp, McNemar p={ov['comparison']['mcnemar_p']:.3e})"
-    )
-    for p in profiles:
-        st = summary["by_profile"][p]
+    for m in MODES:
+        s = om[m]
+        extra = "" if m == "Baseline" else f"  ({vb[m]['catch_rate_diff_pp']:+.1f} pp, p={vb[m]['mcnemar_p']:.3e})"
         print(
-            f"  {p:22s}: Base={st['baseline']['catch_rate']*100:5.1f}%  Fuzzy={st['fuzzy']['catch_rate']*100:5.1f}%  "
-            f"Ambushes={st['fuzzy']['mean_ambushes']:4.2f}  McNemar p={st['comparison']['mcnemar_p']:.3e}"
+            f"  {m:10s}: Catch={s['catch_rate']*100:5.1f}%  Escape={s['escape_rate']*100:5.1f}%  "
+            f"Ambush={s['mean_ambushes']:4.2f}  Threat={s['mean_threat']:5.1f}  Eval={s['mean_eval_us']:5.1f}us{extra}"
         )
 
 

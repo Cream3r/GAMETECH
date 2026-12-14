@@ -22,6 +22,16 @@ public class PlayerMovement : MonoBehaviour
     public float mouseSensitivity = 0.1f;
     public float maxLookAngle = 85f;
 
+    [Header("Mouse Look - anti putar sendiri")]
+    [Tooltip("Jumlah frame yang diabaikan setiap kali mouse baru dikunci lagi (setelah pause, Alt+Tab, klik ke game).")]
+    public int ignoreFramesAfterLock = 3;
+    [Tooltip("Gerakan mouse dalam 1 frame (pixel) di atas angka ini dicurigai lonjakan salah (bug browser/lag).")]
+    public float spikeMinPixels = 250f;
+    [Tooltip("Lonjakan dibuang hanya kalau juga sekian kali lebih besar dari frame sebelumnya. Gerakan cepat yang wajar naik pelan-pelan, jadi tidak ikut dibuang.")]
+    public float spikeRatio = 4f;
+    [Tooltip("Tulis di Console setiap kali ada lonjakan yang dibuang.")]
+    public bool logSpikes = false;
+
     [Header("Noise (how far the monster can hear you)")]
     public float walkNoiseRadius = 3f;
     public float runNoiseRadius = 15f;
@@ -34,6 +44,9 @@ public class PlayerMovement : MonoBehaviour
     public float Pitch => pitch;
 
     CharacterController controller;
+    bool wasLocked;
+    int skipFrames;
+    float lastDeltaSize;
     float pitch;
     float verticalVelocity;
     float noiseTimer;
@@ -50,8 +63,57 @@ public class PlayerMovement : MonoBehaviour
 
     void Start()
     {
+        // Pakai sensitivitas dari menu Settings kalau pemain pernah mengubahnya.
+        if (SettingsController.AdaSensitivitas) mouseSensitivity = SettingsController.Sensitivitas;
+
         Cursor.lockState = CursorLockMode.Locked;
         Cursor.visible = false;
+    }
+
+    /// <summary>
+    /// Mouse movement of this frame, without the wrong jumps that make the camera spin by itself:
+    /// nothing while the cursor isn't locked or the game window isn't focused, nothing for a few frames
+    /// right after the cursor gets locked again, and single-frame spikes are thrown away.
+    /// </summary>
+    // Script was off (pause, paper, cutscene): treat the next locked frame as "just locked again".
+    void OnEnable()
+    {
+        wasLocked = false;
+        lastDeltaSize = 0f;
+    }
+
+    Vector2 FilteredMouseDelta(Mouse mouse)
+    {
+        Vector2 delta = mouse.delta.ReadValue();
+
+        bool locked = Cursor.lockState == CursorLockMode.Locked && Application.isFocused;
+        if (!locked)
+        {
+            wasLocked = false;
+            lastDeltaSize = 0f;
+            return Vector2.zero;
+        }
+        if (!wasLocked)
+        {
+            wasLocked = true;
+            skipFrames = ignoreFramesAfterLock;
+        }
+        if (skipFrames > 0)
+        {
+            skipFrames--;
+            lastDeltaSize = 0f;
+            return Vector2.zero;
+        }
+
+        float size = delta.magnitude;
+        if (size > spikeMinPixels && size > lastDeltaSize * spikeRatio + 20f)
+        {
+            if (logSpikes) Debug.Log($"[PlayerMovement] Lonjakan mouse dibuang: {size:0} px (frame sebelumnya {lastDeltaSize:0} px)");
+            lastDeltaSize = size * 0.25f; // a real fast flick continues next frame and then passes
+            return Vector2.zero;
+        }
+        lastDeltaSize = size;
+        return delta;
     }
 
     void Update()
@@ -61,7 +123,7 @@ public class PlayerMovement : MonoBehaviour
         if (kb == null || mouse == null) return;
 
         // ---- Look ----
-        Vector2 look = mouse.delta.ReadValue() * mouseSensitivity;
+        Vector2 look = FilteredMouseDelta(mouse) * mouseSensitivity;
         transform.Rotate(0f, look.x, 0f);
         pitch = Mathf.Clamp(pitch - look.y, -maxLookAngle, maxLookAngle);
         if (cameraTransform != null)

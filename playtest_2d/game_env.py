@@ -7,7 +7,7 @@ import pathlib
 import random
 import numpy as np
 
-from fuzzy import FuzzyDirector
+from fuzzy import FUZZY_METHODS, FuzzyDirector
 
 DATA_PATH = pathlib.Path(__file__).resolve().parent / "maze_data.json"
 DIRS4 = ((-1, 0), (1, 0), (0, -1), (0, 1))
@@ -320,6 +320,8 @@ class MonsterState:
         self.last_noise_time = -999.0
         self.last_encounter_time = 0.0
         self.last_saw_player_time = 0.0
+        self.has_seen_player = False
+        self.near_player_node_chance = 0.0
 
         self.chase_count = 0
         self.freeze_count = 0
@@ -435,6 +437,15 @@ class MonsterState:
         self.target_pos = (player.r, player.c)
         return True
 
+    def player_in_view_range(self, env: "GameEnv") -> bool:
+        """Within view_distance and clear LOS (view angle ignored, used while lit)."""
+        pr, pc = env.player.r, env.player.c
+        dr = pr - self.r
+        dc = pc - self.c
+        if dr * dr + dc * dc > self.view_distance * self.view_distance:
+            return False
+        return env.maze.has_los(self.r, self.c, pr, pc)
+
     def can_see_player(self, env: "GameEnv") -> bool:
         pr, pc = env.player.r, env.player.c
         dr = pr - self.r
@@ -484,6 +495,9 @@ class MonsterState:
                 self.state = "Frozen"
                 self.freeze_count += 1
             self.frozen_time += dt
+            if not self.has_seen_player and self.player_in_view_range(env):
+                self.has_seen_player = True
+                self.last_saw_player_time = env.t
             return False
 
         sees = self.can_see_player(env)
@@ -496,6 +510,7 @@ class MonsterState:
         if sees:
             self.last_encounter_time = env.t
             self.last_saw_player_time = env.t
+            self.has_seen_player = True
             if self.state != "Chase":
                 self.start_chase(env.t)
 
@@ -528,7 +543,9 @@ class MonsterState:
         if self.wait_timer < self.wait_at_waypoint:
             return
         self.wait_timer = 0.0
-        if self.random_order and len(wps) > 1:
+        if self.near_player_node_chance > 0.0 and env.rng.random() < self.near_player_node_chance:
+            self.waypoint_index = self._closest_waypoint_to_player(env)
+        elif self.random_order and len(wps) > 1:
             self.waypoint_index = self._pick_weighted_waypoint(env)
         else:
             self.waypoint_index = (self.waypoint_index + 1) % len(wps)
@@ -560,9 +577,11 @@ class MonsterState:
 class GameEnv:
     """Complete 2D array horror maze simulation."""
 
-    def __init__(self, maze: MazeMap, use_fuzzy: bool, seed: int = 42, record_history: bool = False):
+    def __init__(self, maze: MazeMap, mode: str = "Baseline", seed: int = 42, record_history: bool = False):
+        if mode != "Baseline" and mode not in FUZZY_METHODS:
+            raise ValueError(f"Unknown mode: {mode}")
         self.maze = maze
-        self.use_fuzzy = use_fuzzy
+        self.mode = mode
         self.rng = random.Random(seed)
         self.bot_rng = random.Random(seed + 1000003)
         self.dt = 0.1
@@ -579,7 +598,7 @@ class GameEnv:
         for m in self.monsters:
             m.start_patrol(self, resume=False)
 
-        self.director = FuzzyDirector() if use_fuzzy else None
+        self.director = None if mode == "Baseline" else FuzzyDirector(method=mode, seed=seed)
 
         # Cached player BFS map (recomputed at most every 0.2s when needed)
         self._player_bfs_map: list[list[int]] | None = None
@@ -592,6 +611,8 @@ class GameEnv:
         self.threat_sum = 0.0
         self.threat_ticks = 0
         self.backward_ratio_sum = 0.0
+        self.progress_speed_sum = 0.0
+        self.activity_sum = 0.0
         self.ambush_events: list[tuple[float, str, float, float]] = []
 
         self.player_path: list[tuple[float, float]] = [(self.player.r, self.player.c)] if record_history else []
@@ -684,6 +705,8 @@ class GameEnv:
             self.threat_sum += self.director.threat
             self.threat_ticks += 1
             self.backward_ratio_sum += self.director.backward_ratio
+            self.progress_speed_sum += self.director.progress_speed
+            self.activity_sum += self.director.activity
 
         if self.record_history:
             self._record()
@@ -721,18 +744,22 @@ class GameEnv:
         return arr
 
     def summary(self) -> dict:
+        d = self.director
         return {
-            "mode": "Fuzzy" if self.use_fuzzy else "Baseline",
+            "mode": self.mode,
             "outcome": self.outcome,
             "time_s": round(self.t, 2),
             "chases": sum(m.chase_count for m in self.monsters),
             "freezes": sum(m.freeze_count for m in self.monsters),
             "frozen_time_s": round(sum(m.frozen_time for m in self.monsters), 2),
-            "ambushes": self.director.ambush_count if self.director else 0,
-            "cues": self.director.cue_count if self.director else 0,
+            "ambushes": d.ambush_count if d else 0,
+            "cues": d.cue_count if d else 0,
             "max_threat": round(self.max_threat, 2),
             "mean_threat": round(self.threat_sum / max(1, self.threat_ticks), 2),
             "mean_backward_ratio": round(self.backward_ratio_sum / max(1, self.threat_ticks), 3),
+            "mean_progress_speed": round(self.progress_speed_sum / max(1, self.threat_ticks), 3),
+            "mean_activity": round(self.activity_sum / max(1, self.threat_ticks), 3),
+            "mean_eval_us": round(d.eval_time_us_sum / max(1, d.eval_count), 2) if d else 0.0,
             "min_exit_dist_m": round(self.min_exit_dist, 1),
             "battery_left_s": round(self.player.flashlight.battery, 1),
         }
